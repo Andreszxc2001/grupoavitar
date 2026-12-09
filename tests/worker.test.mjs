@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import worker from "../worker.mjs";
+import cleanupWorker from "../cleanup/index.mjs";
 import {
   activeVacancies,
   getActiveVacancies,
@@ -10,7 +11,7 @@ import {
   isVacancy,
   parseJsonObject,
   resolveImageUrl,
-  runCleanup,
+  slugify,
   vacancyJsonFromSources,
 } from "../worker.mjs";
 
@@ -34,6 +35,7 @@ function publication(overrides = {}) {
     id: "12345678-1234-1234-1234-123456789abc",
     fecha_publicacion: "2026-11-14T12:00:00.000Z",
     tipo: "json",
+    estado: "Procesada",
     texto_ocr: "OCR_ONLY_TEXT_DO_NOT_RENDER",
     texto_ia: {
       cargo: "Panadero artesanal",
@@ -147,8 +149,10 @@ test("reads vacancy fields from JSON data", () => {
   assert.equal(vacancy.salary, "$1.500.000");
 });
 
-test("acepta imágenes solo del bucket propio de Supabase", () => {
+test("acepta imágenes https de cualquier host y conserva las rutas relativas", () => {
   const bucket = "https://example.supabase.co/storage/v1/object/public/imagenes_posts/";
+  const r2 = "https://pub-ejemplo.r2.dev/Vacantes/grupo/foto%20original.webp";
+  assert.equal(resolveImageUrl(r2, SUPABASE_URL), r2);
   assert.equal(
     resolveImageUrl("post/foto original.jpg", SUPABASE_URL),
     `${bucket}post/foto%20original.jpg`,
@@ -157,10 +161,7 @@ test("acepta imágenes solo del bucket propio de Supabase", () => {
   assert.equal(resolveImageUrl(`${bucket}post/foto.jpg`, SUPABASE_URL), `${bucket}post/foto.jpg`);
   assert.equal(resolveImageUrl("/storage/v1/object/public/imagenes_posts/post/foto.jpg", SUPABASE_URL), `${bucket}post/foto.jpg`);
   for (const invalid of [
-    "https://cdn.example.com/original.jpg",
-    "http://example.supabase.co/storage/v1/object/public/imagenes_posts/post/foto.jpg",
-    "https://example.supabase.co/storage/v1/object/public/otros/post/foto.jpg",
-    "https://example.supabase.co.evil.com/storage/v1/object/public/imagenes_posts/post/foto.jpg",
+    "http://example.supabase.co/post/foto.jpg",
     "data:image/png;base64,AAAA",
     "javascript:alert(1)",
     "post/../secreto.jpg",
@@ -189,7 +190,7 @@ test("cabeceras de seguridad presentes en HTML, XML y texto", async () => {
     for (const path of ["/empleos", "/sitemap.xml", "/robots.txt"]) {
       const response = await worker.fetch(new Request(`https://grupoavitar.com${path}`), env);
       assert.equal(response.status, 200, path);
-      assert.match(response.headers.get("content-security-policy"), /img-src 'self' data: https:\/\/example\.supabase\.co/, path);
+      assert.match(response.headers.get("content-security-policy"), /img-src 'self' data: https:/, path);
       assert.match(response.headers.get("content-security-policy"), /frame-ancestors 'none'/, path);
       assert.equal(response.headers.get("x-frame-options"), "DENY", path);
       assert.equal(response.headers.get("permissions-policy"), "camera=(), microphone=(), geolocation=(), payment=(), usb=()", path);
@@ -295,7 +296,7 @@ test("slug omite No disponible y el detalle usa 301, 410 y 404", async () => {
   }
 });
 
-test("includes only current publications and deduplicates identical source text", () => {
+test("deduplicates duplicate source text and preserves the database status", () => {
   const active = publication();
   const duplicate = publication({
     id: "87654321-1234-1234-1234-123456789abc",
@@ -311,12 +312,13 @@ test("includes only current publications and deduplicates identical source text"
   });
   const jobs = activeVacancies([active, duplicate, expired, future], SUPABASE_URL, NOW);
   assert.equal(jobs.length, 1);
-  assert.equal(jobs[0].id, duplicate.id);
+  assert.equal(jobs[0].id, future.id);
+  assert.equal(jobs[0].status, "Procesada");
   assert.equal(jobs[0].location, "Santa Marta");
   assert.equal(jobs[0].salary, "$1.500.000");
 });
 
-test("keeps vacancies up to 15 days old and hides older ones", () => {
+test("keeps the database status and uses the placeholder when its image is missing", () => {
   const within = publication({
     id: "dddddddd-1234-1234-1234-123456789abc",
     fecha_publicacion: "2026-10-31T12:00:01.000Z",
@@ -324,21 +326,124 @@ test("keeps vacancies up to 15 days old and hides older ones", () => {
   const older = publication({
     id: "eeeeeeee-1234-1234-1234-123456789abc",
     fecha_publicacion: "2026-10-31T11:59:59.999Z",
+    estado: "Vencida",
+    imagen_url: null,
+    texto_ia: {
+      ...publication().texto_ia,
+      titulo: "Vacante vencida",
+    },
   });
   const jobs = activeVacancies([within, older], SUPABASE_URL, NOW);
-  assert.equal(jobs.length, 1);
+  assert.equal(jobs.length, 2);
   assert.equal(jobs[0].id, within.id);
+  assert.equal(jobs[0].status, "Procesada");
+  assert.equal(jobs[1].status, "Vencida");
+  assert.equal(jobs[1].imageUrl, "/assets/img/empleo-placeholder.svg");
 });
 
-test("hides vacancies without a valid image", () => {
+test("uses the placeholder when a publication has no valid image", () => {
   const jobs = activeVacancies([
     publication({ id: "ffffffff-1234-1234-1234-123456789abc", imagen_url: "" }),
     publication({
       id: "11111111-2222-3333-4444-555555555555",
       imagen_url: "javascript:alert(1)",
+      texto_ia: {
+        ...publication().texto_ia,
+        titulo: "Imagen inválida",
+      },
     }),
   ], SUPABASE_URL, NOW);
-  assert.deepEqual(jobs, []);
+  assert.equal(jobs.length, 2);
+  assert.ok(jobs.every((job) => job.imageUrl === "/assets/img/empleo-placeholder.svg"));
+});
+
+test("displays procesada and vencida states but excludes no_vacante and other states", () => {
+  const jobs = activeVacancies([
+    publication({ estado: "Procesada" }),
+    publication({
+      id: "88888888-2222-3333-4444-555555555555",
+      estado: "Vencida",
+      texto_ia: {
+        ...publication().texto_ia,
+        titulo: "Vacante vencida",
+      },
+    }),
+    publication({
+      id: "77777777-2222-3333-4444-555555555555",
+      estado: "no_vacante",
+      texto_ia: {
+        ...publication().texto_ia,
+        titulo: "Registro no vacante",
+      },
+    }),
+    publication({
+      id: "99999999-2222-3333-4444-555555555555",
+      estado: "No vacante",
+      texto_ia: {
+        ...publication().texto_ia,
+        titulo: "Registro que no es vacante",
+      },
+    }),
+    publication({
+      id: "66666666-2222-3333-4444-555555555555",
+      estado: "Pendiente",
+      texto_ia: {
+        ...publication().texto_ia,
+        titulo: "Registro pendiente",
+      },
+    }),
+  ], SUPABASE_URL, NOW);
+  assert.deepEqual(jobs.map((job) => job.status), ["Procesada", "Vencida"]);
+});
+
+test("muestra vacantes vencidas por defecto en lugar de reutilizar la caché antigua vacía", async () => {
+  const previousCache = globalThis.caches;
+  const previousFetch = globalThis.fetch;
+  const cache = new Map([
+    ["https://grupoavitar.com/empleos", new Response("<p>No hay vacantes</p>")],
+    [
+      "https://grupoavitar.com/__cache/vacantes-procesadas-v4-inicial-50",
+      new Response("[]"),
+    ],
+    [
+      "https://grupoavitar.com/__cache/public-v3/empleos",
+      new Response('<option value="no_vacante">No vacante</option>'),
+    ],
+  ]);
+  globalThis.caches = {
+    default: {
+      match: async (request) => cache.get(request.url)?.clone(),
+      put: async (request, response) => cache.set(request.url, response.clone()),
+    },
+  };
+  let supabaseReads = 0;
+  globalThis.fetch = async () => {
+    supabaseReads += 1;
+    return new Response(JSON.stringify([
+      publication({ estado: "Vencida", imagen_url: null }),
+    ]), {
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  try {
+    const response = await worker.fetch(new Request("https://grupoavitar.com/empleos"), {
+      SUPABASE_URL,
+      SUPABASE_ANON_KEY: ANON_KEY,
+      SITE_URL: "https://grupoavitar.com",
+    });
+    const html = await response.text();
+    assert.equal(response.status, 200);
+    assert.equal(supabaseReads, 1);
+    assert.match(html, /jobs-card-label-expired">Vencida/);
+    assert.match(html, /<option value="vencida">Vencidas<\/option>/);
+    assert.doesNotMatch(html, /no_vacante/i);
+    assert.match(html, /empleo-placeholder\.svg/);
+    assert.doesNotMatch(html, /No hay ofertas laborales publicadas/);
+    assert.ok([...cache.keys()].some((key) => key.includes("vacantes-procesadas-v5-inicial-50")));
+  } finally {
+    globalThis.caches = previousCache;
+    globalThis.fetch = previousFetch;
+  }
 });
 
 test("refuses a Supabase service-role key and accepts public keys", () => {
@@ -426,8 +531,10 @@ test("renders listings and job detail as server HTML with canonical metadata", a
   };
   let supabaseReads = 0;
   let forwardedKey = "";
-  globalThis.fetch = async (_url, options) => {
+  let publicationQuery;
+  globalThis.fetch = async (request, options) => {
     supabaseReads += 1;
+    publicationQuery = new URL(request);
     forwardedKey = options.headers.apikey;
     return new Response(JSON.stringify([
       publication(),
@@ -456,6 +563,7 @@ test("renders listings and job detail as server HTML with canonical metadata", a
       publication({
         id: "cccccccc-1234-1234-1234-123456789abc",
         fecha_publicacion: "2026-11-12T12:00:00.000Z",
+        estado: "Vencida",
         imagen_url: "",
         texto_ocr: "",
         texto_ia: {
@@ -509,8 +617,10 @@ test("renders listings and job detail as server HTML with canonical metadata", a
     assert.doesNotMatch(listingHtml, /Se busca panadero artesanal|OCR_ONLY_TEXT_DO_NOT_RENDER/);
     assert.match(listingHtml, /<link rel="canonical" href="https:\/\/grupoavitar\.com\/empleos">/);
     assert.match(listingHtml, /panadero-artesanal-santa-marta-12345678/);
+    assert.match(listingHtml, /jobs-card-label-expired">Vencida/);
     assert.match(listingHtml, /src="https:\/\/example\.supabase\.co\/storage\/v1\/object\/public\/imagenes_posts\/post\/foto\.jpg"/);
-    assert.doesNotMatch(listingHtml, /empleo-placeholder\.svg/);
+    assert.match(listingHtml, /class="jobs-card-media-link" href="https:\/\/grupoavitar\.com\/empleos\/panadero-artesanal-santa-marta-12345678"/);
+    assert.match(listingHtml, /empleo-placeholder\.svg/);
     assert.doesNotMatch(listingHtml, /kit\.fontawesome\.com/);
     assert.match(listingHtml, /integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW\+ALEwIH"/);
     assert.match(listingHtml, /integrity="sha384-XGjxtQfXaH2tnPFa9x\+ruJTuLE3Aa6LhHSWRr1XeTyhezb4abCG4ccI5AkVDxqC\+"/);
@@ -535,6 +645,29 @@ test("renders listings and job detail as server HTML with canonical metadata", a
     assert.match(filteredHtml, /Auxiliar de bodega/);
     assert.doesNotMatch(filteredHtml, /Panadero artesanal/);
 
+    const expiredListing = await worker.fetch(
+      new Request("https://grupoavitar.com/empleos?estado=vencida"),
+      env,
+    );
+    const expiredHtml = await expiredListing.text();
+    assert.equal(expiredListing.status, 200);
+    assert.match(expiredHtml, /<option value="vencida" selected>Vencidas<\/option>/);
+    assert.match(expiredHtml, /<option value="procesada">Procesadas<\/option>/);
+    assert.doesNotMatch(expiredHtml, /<option[^>]*no_vacante/i);
+    assert.equal((expiredHtml.match(/<article class="col-md-6 col-xl-4">/g) || []).length, 1);
+    assert.match(expiredHtml, /Sin imagen/);
+    assert.doesNotMatch(expiredHtml, /Panadero artesanal/);
+
+    const activeListing = await worker.fetch(
+      new Request("https://grupoavitar.com/empleos?estado=procesada"),
+      env,
+    );
+    const activeHtml = await activeListing.text();
+    assert.equal(activeListing.status, 200);
+    assert.match(activeHtml, /<option value="procesada" selected>Procesadas<\/option>/);
+    assert.equal((activeHtml.match(/<article class="col-md-6 col-xl-4">/g) || []).length, 2);
+    assert.doesNotMatch(activeHtml, /Sin imagen/);
+
     const invalidDateFilter = await worker.fetch(
       new Request("https://grupoavitar.com/empleos?desde=2026-02-31"),
       env,
@@ -550,11 +683,23 @@ test("renders listings and job detail as server HTML with canonical metadata", a
     assert.match(detailHtml, /googletagmanager\.com\/gtag\/js\?id=G-29YCBD5TL9/);
     assert.match(detailHtml, /gtag\('config', 'G-29YCBD5TL9'\)/);
     assert.match(detailHtml, /GTM-WML4WJG8/);
-    assert.match(detailHtml, /pushToDataLayer\("vacancy_whatsapp_click"\)/);
-    assert.match(detailHtml, /id="vacancy-whatsapp-cta"/);
+    assert.match(detailHtml, /pushToDataLayer\("vacancy_resume_service_click"\)/);
+    assert.match(detailHtml, /class="jobs-detail-image-trigger" data-bs-toggle="modal" data-bs-target="#vacancyApplyModal"/);
+    assert.match(detailHtml, /class="jobs-detail-actions">[\s\S]*?data-bs-target="#vacancyApplyModal"[\s\S]*?id="vacancy-resume-cta" class="btn jobs-detail-resume-button" href="\/servicio-hdv"/);
+    assert.match(detailHtml, /class="jobs-detail-main"[\s\S]*?class="jobs-detail-sidebar"[\s\S]*?class="jobs-detail-apply"[\s\S]*?class="jobs-detail-description"/);
+    assert.match(detailHtml, /data-bs-toggle="modal" data-bs-target="#vacancyApplyModal"/);
+    assert.match(detailHtml, /id="vacancyApplyModal"/);
+    assert.match(detailHtml, /Tu postulación está en la imagen/);
+    assert.match(detailHtml, /Contacta directamente al anunciante/);
+    assert.match(detailHtml, /¿Quieres que te ayudemos a crear tu hoja de vida para esta vacante\?/);
+    assert.match(detailHtml, /Conoce el servicio y solicítalo desde nuestra página web/);
+    assert.match(detailHtml, /id="vacancy-resume-modal-cta" class="btn jobs-apply-modal-resume-cta" href="\/servicio-hdv"/);
+    assert.match(detailHtml, /class="modal-footer jobs-apply-modal-footer">[\s\S]*?id="vacancy-resume-modal-cta"/);
+    assert.match(detailHtml, /class="jobs-apply-modal-image" src="https:\/\/example\.supabase\.co\/storage\/v1\/object\/public\/imagenes_posts\/post\/foto\.jpg"/);
     assert.match(detailHtml, /id="vacancy-image-unavailable" class="jobs-detail-unavailable" hidden/);
     assert.match(detailHtml, /gtag\("event", "view_vacancy", vacancy\)/);
-    assert.match(detailHtml, /gtag\("event", "vacancy_whatsapp_click", vacancy\)/);
+    assert.match(detailHtml, /gtag\("event", "vacancy_resume_service_click", vacancy\)/);
+    assert.doesNotMatch(detailHtml, /vacancy_whatsapp_click|vacancy-whatsapp-cta/);
     assert.match(detailHtml, /"vacancy_title":"Panadero artesanal"/);
     assert.match(detailHtml, /"vacancy_slug":"panadero-artesanal-santa-marta-12345678"/);
     assert.match(detailHtml, /"vacancy_company":"Vaz Perfumes"/);
@@ -562,15 +707,13 @@ test("renders listings and job detail as server HTML with canonical metadata", a
     assert.match(detailHtml, /<h1 class="jobs-detail-title">Panadero artesanal<\/h1>/);
     assert.doesNotMatch(detailHtml, /itemscope itemtype="https:\/\/schema\.org\/Article"/);
     assert.doesNotMatch(detailHtml, /itemprop="headline"|itemprop="description"/);
-    assert.match(detailHtml, /Publicación reciente/);
+    assert.match(detailHtml, /Procesada/);
     assert.match(detailHtml, /Este portal es informativo/);
     assert.match(detailHtml, /href="\/terminos">Leer Términos y Condiciones<\/a>/);
     assert.match(detailHtml, /jobs-detail-grid/);
     assert.match(detailHtml, /Información clave/);
-    assert.match(detailHtml, /wa\.me\/573019441676\?text=/);
-    assert.match(detailHtml, /Crear mi hoja de vida/);
-    assert.match(detailHtml, /bi bi-whatsapp/);
-    assert.match(detailHtml, /Panadero%20artesanal/);
+    assert.doesNotMatch(detailHtml, /wa\.me\/573019441676\?text=/);
+    assert.match(detailHtml, /Crear hoja de vida/);
     assert.match(detailHtml, /property="og:image"/);
     assert.doesNotMatch(detailHtml, /Se busca panadero artesanal|OCR_ONLY_TEXT_DO_NOT_RENDER|\*\*/);
 
@@ -579,10 +722,9 @@ test("renders listings and job detail as server HTML with canonical metadata", a
       env,
     );
     const noImageDetailHtml = await noImageDetail.text();
-    assert.equal(noImageDetail.status, 410);
-    assert.match(noImageDetailHtml, /Esta oferta ya no está disponible/);
-    assert.match(noImageDetailHtml, /<meta name="robots" content="noindex,follow">/);
-    assert.doesNotMatch(noImageDetailHtml, /empleo-placeholder\.svg/);
+    assert.equal(noImageDetail.status, 200);
+    assert.match(noImageDetailHtml, /Vencida/);
+    assert.match(noImageDetailHtml, /empleo-placeholder\.svg/);
     assert.match(detailHtml, /Descripción/);
 
     const sitemap = await worker.fetch(
@@ -616,7 +758,10 @@ test("renders listings and job detail as server HTML with canonical metadata", a
       assert.ok(sitemapXml.includes(`<loc>https://grupoavitar.com${path}</loc>`), path);
     }
 
-    assert.equal(supabaseReads, 1);
+    assert.equal(supabaseReads, 2);
+    assert.match(publicationQuery.searchParams.get("select"), /estado/);
+    assert.equal(publicationQuery.searchParams.has("fecha_publicacion"), false);
+    assert.equal(publicationQuery.searchParams.has("imagen_url"), false);
     assert.equal(forwardedKey, ANON_KEY);
     assert.equal(detailHtml.includes(SERVICE_KEY), false);
     assert.equal(noImageDetailHtml.includes(SERVICE_KEY), false);
@@ -626,7 +771,7 @@ test("renders listings and job detail as server HTML with canonical metadata", a
   }
 });
 
-test("limits the listing to 50 recent jobs, filters searches on the server, and features 12 jobs", async () => {
+test("limits the initial load to 50 recent jobs and searches the full set without pagination", async () => {
   const previousCache = globalThis.caches;
   const previousFetch = globalThis.fetch;
   const cache = new Map();
@@ -636,10 +781,12 @@ test("limits the listing to 50 recent jobs, filters searches on the server, and 
       put: async (request, response) => cache.set(request.url, response.clone()),
     },
   };
+  const cities = ["Cali", "Bogotá", "Medellín", "Barranquilla", "Cartagena", "Cúcuta", "Pereira", "Manizales"];
   const posts = Array.from({ length: 51 }, (_, index) => {
     const number = index + 1;
     return publication({
       id: `${String(number).padStart(8, "0")}-1234-1234-1234-123456789abc`,
+      estado: number === 51 ? "Vencida" : "Procesada",
       texto_ocr: "OCR_ONLY_TEXT_DO_NOT_RENDER",
       texto_ia: {
         cargo: `Auxiliar ${number}`,
@@ -651,12 +798,12 @@ test("limits the listing to 50 recent jobs, filters searches on the server, and 
           correo: "No disponible",
           telefono: "No disponible",
         },
-        ubicacion: "Cali",
+        ubicacion: cities[number % cities.length],
         requisitos: ["Disponibilidad inmediata"],
         descripcion: `Auxiliar ${number} con disponibilidad inmediata.`,
         tipo_contrato: "No disponible",
       },
-      imagen_url: "post/auxiliar.jpg",
+      imagen_url: number === 51 ? null : "post/auxiliar.jpg",
       metadata: {},
     });
   });
@@ -691,17 +838,25 @@ test("limits the listing to 50 recent jobs, filters searches on the server, and 
     const listingHtml = await listing.text();
     assert.equal(listing.status, 200);
     assert.equal((listingHtml.match(/<article class="col-md-6 col-xl-4">/g) || []).length, 50);
-    assert.match(listingHtml, /Mostrando 50 en esta página/);
+    assert.match(listingHtml, /Mostrando 50 en esta vista/);
+    assert.match(listingHtml, /<link rel="canonical" href="https:\/\/grupoavitar\.com\/empleos">/);
+    assert.doesNotMatch(listingHtml, /aria-label="Paginación"|\?page=/);
     assert.deepEqual(requestedLimits[0], { limit: 1000, offset: 0 });
     assert.deepEqual(supabaseOrFilters, []);
 
-    const secondPage = await worker.fetch(
-      new Request("https://grupoavitar.com/empleos?page=2"),
+    const expiredOnly = await worker.fetch(
+      new Request("https://grupoavitar.com/empleos?estado=vencida"),
       env,
     );
-    assert.equal(secondPage.status, 200);
-    assert.equal((await secondPage.clone().text()).match(/<article class="col-md-6 col-xl-4">/g)?.length, 1);
-    assert.match(await secondPage.text(), /<link rel="canonical" href="https:\/\/grupoavitar\.com\/empleos\?page=2">/);
+    const expiredOnlyHtml = await expiredOnly.text();
+    assert.equal(expiredOnly.status, 200);
+    assert.equal(
+      (expiredOnlyHtml.match(/<article class="col-md-6 col-xl-4">/g) || []).length,
+      1,
+    );
+    assert.match(expiredOnlyHtml, /Auxiliar 51/);
+    assert.match(expiredOnlyHtml, /empleo-placeholder\.svg/);
+    assert.deepEqual(requestedLimits[1], { limit: 1000, offset: 0 });
 
     const searchOne = await worker.fetch(
       new Request("https://grupoavitar.com/empleos?q=Auxiliar%2051"),
@@ -710,49 +865,45 @@ test("limits the listing to 50 recent jobs, filters searches on the server, and 
     const searchOneHtml = await searchOne.text();
     assert.equal((searchOneHtml.match(/<article class="col-md-6 col-xl-4">/g) || []).length, 1);
     assert.match(searchOneHtml, /Auxiliar 51/);
+    assert.deepEqual(requestedLimits[1], { limit: 1000, offset: 0 });
 
-    const searchFirstPage = await worker.fetch(
+    const searchAll = await worker.fetch(
       new Request("https://grupoavitar.com/empleos?q=Auxiliar"),
       env,
     );
-    const searchFirstPageHtml = await searchFirstPage.text();
-    assert.equal(
-      (searchFirstPageHtml.match(/<article class="col-md-6 col-xl-4">/g) || []).length,
-      50,
-    );
-    assert.match(searchFirstPageHtml, /aria-label="Paginación"/);
-
-    const searchSecondPage = await worker.fetch(
-      new Request("https://grupoavitar.com/empleos?q=Auxiliar&page=2"),
-      env,
-    );
-    const searchSecondPageHtml = await searchSecondPage.text();
-    assert.equal(searchSecondPage.status, 200);
-    assert.equal(
-      (searchSecondPageHtml.match(/<article class="col-md-6 col-xl-4">/g) || []).length,
-      1,
-    );
+    const searchAllHtml = await searchAll.text();
+    assert.equal((searchAllHtml.match(/<article class="col-md-6 col-xl-4">/g) || []).length, 51);
+    assert.match(searchAllHtml, /Auxiliar 51/);
+    assert.match(searchAllHtml, /<link rel="canonical" href="https:\/\/grupoavitar\.com\/empleos">/);
+    assert.doesNotMatch(searchAllHtml, /aria-label="Paginación"|\?page=/);
 
     const homepage = await worker.fetch(new Request("https://grupoavitar.com/"), env);
     const homepageHtml = await homepage.text();
     assert.equal(homepage.status, 200);
-    assert.equal((homepageHtml.match(/<article class="col-md-6 col-xl-4">/g) || []).length, 12);
+    assert.equal((homepageHtml.match(/<article class="col-md-4 col-xl-3">/g) || []).length, 12);
+    assert.equal((homepageHtml.match(/class="home-featured-card"/g) || []).length, 12);
+    assert.doesNotMatch(homepageHtml, /home-featured-description/);
     assert.match(homepageHtml, /Auxiliar 12/);
     assert.doesNotMatch(homepageHtml, /Auxiliar 13/);
     assert.match(homepageHtml, /<form class="home-jobs-search" action="\/empleos" method="get" role="search">/);
-    assert.match(homepageHtml, /<strong>51<\/strong> vacantes disponibles/);
+    assert.match(homepageHtml, /<strong>50<\/strong> vacantes publicadas/);
+    assert.match(homepageHtml, /<section class="home-cities" aria-labelledby="home-cities-title">/);
+    assert.equal((homepageHtml.match(/class="home-city-card"/g) || []).length, 6);
+    assert.match(homepageHtml, /href="https:\/\/grupoavitar\.com\/empleos\/ciudad\//);
+    assert.match(homepageHtml, /class="home-city-media"><img src="https:\/\/example\.supabase\.co\/storage\/v1\/object\/public\/imagenes_posts\/post\/auxiliar\.jpg"/);
+    assert.match(homepageHtml, /<div class="home-jobs-results-head">[\s\S]*Selección reciente[\s\S]*Vacantes destacadas[\s\S]*class="home-jobs-results-link"/);
     assert.match(homepageHtml, /"@type":"WebSite"/);
     assert.match(homepageHtml, /"@type":"SearchAction"/);
     assert.match(homepageHtml, /empleos\?q=\{search_term_string\}/);
     assert.doesNotMatch(homepageHtml, /FEATURED_JOBS|HOME_SEO/);
-    assert.equal(supabaseReads, 1);
+    assert.equal(supabaseReads, 2);
   } finally {
     globalThis.caches = previousCache;
     globalThis.fetch = previousFetch;
   }
 });
 
-test("paginación sin filtros usa canonical propio y enlaces reales con 120 vacantes", async () => {
+test("sin paginación muestra todas las coincidencias en una sola vista", async () => {
   const previousFetch = globalThis.fetch;
   const previousCache = globalThis.caches;
   globalThis.caches = {
@@ -781,32 +932,39 @@ test("paginación sin filtros usa canonical propio y enlaces reales con 120 vaca
       imagen_url: "post/paginacion.jpg",
     });
   });
-  globalThis.fetch = async () => new Response(JSON.stringify(posts), {
-    headers: { "Content-Type": "application/json" },
-  });
+  const requestedLimits = [];
+  globalThis.fetch = async (requestUrl) => {
+    const query = new URL(requestUrl);
+    const limit = Number(query.searchParams.get("limit"));
+    const offset = Number(query.searchParams.get("offset") || 0);
+    requestedLimits.push(limit);
+    return new Response(JSON.stringify(posts.slice(offset, offset + limit)), {
+      headers: { "Content-Type": "application/json" },
+    });
+  };
   const env = {
     SUPABASE_URL,
     SUPABASE_ANON_KEY: ANON_KEY,
     SITE_URL: "https://grupoavitar.com",
   };
   try {
-    for (const [page, expectedCards] of [[1, 50], [2, 50], [3, 20]]) {
-      const path = page === 1 ? "/empleos" : `/empleos?page=${page}`;
-      const response = await worker.fetch(new Request(`https://grupoavitar.com${path}`), env);
-      const html = await response.text();
-      assert.equal(response.status, 200, path);
-      assert.equal((html.match(/<article class="col-md-6 col-xl-4">/g) || []).length, expectedCards, path);
-      assert.match(
-        html,
-        new RegExp(`<link rel="canonical" href="https://grupoavitar\\.com/empleos${page === 1 ? "" : `\\?page=${page}`}">`),
-      );
-      for (const target of [1, 2, 3]) {
-        const href = target === 1 ? "/empleos" : `/empleos?page=${target}`;
-        assert.ok(html.includes(`href="${href}"`), `${path} -> ${href}`);
-      }
-      assert.match(html, /aria-label="Paginación"/);
-      assert.doesNotMatch(html, /<meta name="robots" content="noindex,follow">/);
-    }
+    const search = await worker.fetch(
+      new Request("https://grupoavitar.com/empleos?q=Profesional"),
+      env,
+    );
+    const searchHtml = await search.text();
+    assert.equal(search.status, 200);
+    assert.equal((searchHtml.match(/<article class="col-md-6 col-xl-4">/g) || []).length, 120);
+    assert.match(searchHtml, /<link rel="canonical" href="https:\/\/grupoavitar\.com\/empleos">/);
+    assert.doesNotMatch(searchHtml, /aria-label="Paginación"|\?page=/);
+    assert.deepEqual(requestedLimits, [1000]);
+
+    const listing = await worker.fetch(new Request("https://grupoavitar.com/empleos"), env);
+    const listingHtml = await listing.text();
+    assert.equal(listing.status, 200);
+    assert.equal((listingHtml.match(/<article class="col-md-6 col-xl-4">/g) || []).length, 50);
+    assert.doesNotMatch(listingHtml, /aria-label="Paginación"|\?page=/);
+    assert.deepEqual(requestedLimits, [1000, 1000]);
   } finally {
     globalThis.fetch = previousFetch;
     globalThis.caches = previousCache;
@@ -1010,12 +1168,13 @@ test("renders JSON vacancy data in the home, listing and detail server HTML", as
     const home = await worker.fetch(new Request("https://grupoavitar.com/"), env);
     const homeHtml = await home.text();
     assert.equal(home.status, 200);
-    assert.equal((homeHtml.match(/<article class="col-md-6 col-xl-4">/g) || []).length, 2);
-    assert.match(homeHtml, /Vaz Perfumes/);
-    assert.match(homeHtml, /Salario: No disponible/);
+    assert.equal((homeHtml.match(/<article class="col-md-4 col-xl-3">/g) || []).length, 2);
+    assert.equal((homeHtml.match(/class="home-featured-card"/g) || []).length, 2);
+    assert.match(homeHtml, /Empresa: Vaz Perfumes/);
+    assert.doesNotMatch(homeHtml, /home-featured-description/);
     assert.match(homeHtml, /"@type":"ItemList"/);
     assert.match(homeHtml, /<form class="home-jobs-search" action="\/empleos" method="get" role="search">/);
-    assert.match(homeHtml, /<strong>2<\/strong> vacantes disponibles/);
+    assert.match(homeHtml, /<strong>2<\/strong> vacantes publicadas/);
     assert.match(homeHtml, /"@type":"WebSite"/);
     assert.match(homeHtml, /"@type":"SearchAction"/);
     assert.doesNotMatch(homeHtml, /FEATURED_JOBS|HOME_SEO/);
@@ -1142,11 +1301,16 @@ test("JobPosting usa datos verificables y el detalle separa postulación del ser
     }
 
     const applyIndex = baseHtml.indexOf("Cómo postularte");
-    const optionalIndex = baseHtml.indexOf("Servicio opcional de Grupo Avitar");
+    const optionalIndex = baseHtml.indexOf("Servicio opcional e independiente del proceso de selección.");
     const infoIndex = baseHtml.indexOf("Información clave");
     assert.ok(applyIndex > -1 && optionalIndex > applyIndex && infoIndex > optionalIndex);
-    assert.match(baseHtml, /Crear mi hoja de vida/);
-    assert.match(baseHtml, /pushToDataLayer\("vacancy_whatsapp_click"\)/);
+    assert.ok(
+      baseHtml.indexOf("jobs-detail-visual") < applyIndex &&
+        applyIndex < baseHtml.indexOf("Descripción de la vacante"),
+    );
+    assert.match(baseHtml, /Crear hoja de vida/);
+    assert.match(baseHtml, /pushToDataLayer\("vacancy_resume_service_click"\)/);
+    assert.match(baseHtml, /id="vacancyApplyModal"/);
     assert.doesNotMatch(baseHtml, /itemscope itemtype="https:\/\/schema\.org\/Article"/);
     assert.doesNotMatch(baseHtml, /itemprop="headline"|itemprop="description"/);
   } finally {
@@ -1220,8 +1384,8 @@ test("ciudades agrupan variantes, publican solo con tres vacantes y enlazan las 
     const html = await response.text();
     assert.equal(response.status, 200);
     assert.match(html, /<h1>Empleos en Bogotá<\/h1>/);
-    assert.match(html, /Hay 3 vacantes activas en Bogotá, publicadas por 3 empresas/);
-    assert.match(html, /<title>Empleos en Bogotá: 3 vacantes activas \| Grupo Avitar<\/title>/);
+    assert.match(html, /Hay 3 vacantes publicadas en Bogotá, publicadas por 3 empresas/);
+    assert.match(html, /<title>Empleos en Bogotá: 3 vacantes publicadas \| Grupo Avitar<\/title>/);
     assert.match(
       html,
       /<link rel="canonical" href="https:\/\/grupoavitar\.com\/empleos\/ciudad\/bogota">/,
@@ -1280,246 +1444,31 @@ test("ciudades agrupan variantes, publican solo con tres vacantes y enlazan las 
   }
 });
 
-function mockCleanupFetch({ oldRows = [], recentRows = [], imageStatus = () => 200 } = {}) {
-  const deletedBatches = [];
-  const readOffsets = [];
-  const fetchMock = async (input, options = {}) => {
-    const url = new URL(String(input));
-    if (url.pathname.startsWith("/storage/")) {
-      const status = imageStatus(url.pathname);
-      if (status === "timeout") throw new Error("timeout simulado");
-      return new Response(null, { status });
-    }
-    if (options.method === "DELETE") {
-      deletedBatches.push(url.searchParams.get("id"));
-      return new Response(null, { status: 204 });
-    }
-    const older = url.searchParams.get("fecha_publicacion")?.startsWith("lte.");
-    const offset = Number(url.searchParams.get("offset") || 0);
-    const limit = Number(url.searchParams.get("limit") || 1000);
-    readOffsets.push({ older, offset });
-    const rows = older ? oldRows : recentRows;
-    return new Response(JSON.stringify(rows.slice(offset, offset + limit)), {
-      headers: { "Content-Type": "application/json" },
-    });
-  };
-  return { fetchMock, deletedBatches, readOffsets };
-}
-
-function cleanupFixtures() {
-  return {
-    oldRow: publication({
-      id: "aaaaaaaa-1111-1111-1111-111111111111",
-      fecha_publicacion: "2026-10-30T12:00:00.000Z",
-    }),
-    noImageRow: publication({ id: "bbbbbbbb-1111-1111-1111-111111111111", imagen_url: "" }),
-    missingImageRow: publication({ id: "cccccccc-1111-1111-1111-111111111111", imagen_url: "post/missing.jpg" }),
-    validRow: publication({ id: "dddddddd-1111-1111-1111-111111111111", imagen_url: "post/ok.jpg" }),
-    notVacancyRow: publication({
-      id: "eeeeeeee-1111-1111-1111-111111111111",
-      texto_ia: null,
-      texto_ocr: "",
-      metadata: {},
-    }),
-  };
-}
-
-test("limpieza en modo prueba registra TODO sin borrar", async () => {
+test("el cron de limpieza no elimina filas ni consulta Supabase", async () => {
   const previousFetch = globalThis.fetch;
   const previousLog = console.log;
   const logs = [];
-  console.log = (...args) => logs.push(args.join(" "));
-  const { oldRow, noImageRow, missingImageRow, validRow, notVacancyRow } = cleanupFixtures();
-  const { fetchMock, deletedBatches } = mockCleanupFetch({
-    oldRows: [oldRow, notVacancyRow],
-    recentRows: [noImageRow, missingImageRow, validRow, notVacancyRow],
-    imageStatus: (path) => (path.includes("/ok.jpg") ? 200 : 404),
-  });
-  globalThis.fetch = fetchMock;
-  try {
-    const result = await runCleanup({
-      SUPABASE_URL,
-      SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
-      SITE_URL: "https://grupoavitar.com",
-      CLEANUP_DRY_RUN: "true",
-    }, NOW);
-    assert.equal(result.skipped, false);
-    assert.equal(result.dryRun, true);
-    assert.deepEqual(result.deleted, []);
-    assert.deepEqual(result.wouldDelete, [oldRow.id, noImageRow.id, missingImageRow.id]);
-    assert.equal(deletedBatches.length, 0);
-    for (const id of [oldRow.id, noImageRow.id, missingImageRow.id]) {
-      assert.ok(logs.some((line) => line.includes(id) && line.includes("Eliminaría")), id);
-    }
-  } finally {
-    console.log = previousLog;
-    globalThis.fetch = previousFetch;
-  }
-});
-
-test("limpieza real acepta sb_secret y borra con cabeceras de servicio", async () => {
-  const previousFetch = globalThis.fetch;
-  const previousLog = console.log;
-  console.log = () => {};
-  const { oldRow, noImageRow, missingImageRow, validRow } = cleanupFixtures();
-  const { fetchMock, deletedBatches } = mockCleanupFetch({
-    oldRows: [oldRow],
-    recentRows: [noImageRow, missingImageRow, validRow],
-    imageStatus: (path) => (path.includes("/ok.jpg") ? 200 : 404),
-  });
-  const writeHeaders = [];
-  globalThis.fetch = async (input, options = {}) => {
-    if (options.method === "DELETE") writeHeaders.push(options.headers);
-    return fetchMock(input, options);
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error("el cron no debe consultar Supabase");
   };
+  console.log = (...args) => logs.push(args.join(" "));
   try {
-    const result = await runCleanup({
-      SUPABASE_URL,
-      SUPABASE_SECRET_KEY: "sb_secret_example",
-      SITE_URL: "https://grupoavitar.com",
-      CLEANUP_DRY_RUN: "false",
-    }, NOW);
-    assert.equal(result.dryRun, false);
-    assert.deepEqual(result.deleted, [oldRow.id, noImageRow.id, missingImageRow.id]);
-    assert.equal(deletedBatches.length, 1);
-    assert.match(deletedBatches[0], new RegExp(oldRow.id));
-    assert.doesNotMatch(deletedBatches[0], new RegExp(validRow.id));
-    assert.equal(writeHeaders[0].apikey, "sb_secret_example");
-    assert.equal(writeHeaders[0].Authorization, "Bearer sb_secret_example");
+    await cleanupWorker.scheduled(
+      { scheduledTime: NOW.getTime() },
+      {
+        SUPABASE_URL,
+        SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
+        SITE_URL: "https://grupoavitar.com",
+      },
+    );
+    assert.equal(fetchCalls, 0);
+    assert.ok(logs.some((line) => line.includes("Limpieza desactivada")));
   } finally {
     console.log = previousLog;
     globalThis.fetch = previousFetch;
   }
-});
-
-test("limpieza aborta si los candidatos superan CLEANUP_MAX_DELETES", async () => {
-  const previousFetch = globalThis.fetch;
-  const previousError = console.error;
-  const previousLog = console.log;
-  console.error = () => {};
-  console.log = () => {};
-  const { oldRow, noImageRow, validRow } = cleanupFixtures();
-  const secondOld = publication({
-    id: "99999999-1111-1111-1111-111111111111",
-    fecha_publicacion: "2026-10-29T12:00:00.000Z",
-  });
-  const { fetchMock, deletedBatches } = mockCleanupFetch({
-    oldRows: [oldRow, secondOld],
-    recentRows: [noImageRow, validRow],
-    imageStatus: () => 200,
-  });
-  globalThis.fetch = fetchMock;
-  try {
-    const result = await runCleanup({
-      SUPABASE_URL,
-      SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
-      SITE_URL: "https://grupoavitar.com",
-      CLEANUP_DRY_RUN: "false",
-      CLEANUP_MAX_DELETES: "2",
-    }, NOW);
-    assert.equal(result.aborted, true);
-    assert.equal(result.deleted.length, 0);
-    assert.equal(result.wouldDelete.length, 3);
-    assert.equal(deletedBatches.length, 0);
-  } finally {
-    console.error = previousError;
-    console.log = previousLog;
-    globalThis.fetch = previousFetch;
-  }
-});
-
-test("limpieza no borra por host no permitido, timeout ni 5xx", async () => {
-  const previousFetch = globalThis.fetch;
-  const previousWarn = console.warn;
-  const previousLog = console.log;
-  const warnings = [];
-  console.warn = (...args) => warnings.push(args.join(" "));
-  console.log = () => {};
-  const { noImageRow, validRow } = cleanupFixtures();
-  const foreignHost = publication({
-    id: "12121212-1111-1111-1111-111111111111",
-    imagen_url: "https://cdn.example.com/foto.jpg",
-  });
-  const timeoutRow = publication({
-    id: "13131313-1111-1111-1111-111111111111",
-    imagen_url: "post/timeout.jpg",
-  });
-  const serverErrorRow = publication({
-    id: "14141414-1111-1111-1111-111111111111",
-    imagen_url: "post/server-error.jpg",
-  });
-  const notFoundRow = publication({
-    id: "15151515-1111-1111-1111-111111111111",
-    imagen_url: "post/not-found.jpg",
-  });
-  const { fetchMock, deletedBatches } = mockCleanupFetch({
-    oldRows: [],
-    recentRows: [noImageRow, foreignHost, timeoutRow, serverErrorRow, notFoundRow, validRow],
-    imageStatus: (path) => {
-      if (path.includes("/timeout.jpg")) return "timeout";
-      if (path.includes("/server-error.jpg")) return 503;
-      if (path.includes("/not-found.jpg")) return 410;
-      return 200;
-    },
-  });
-  globalThis.fetch = fetchMock;
-  try {
-    const result = await runCleanup({
-      SUPABASE_URL,
-      SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
-      SITE_URL: "https://grupoavitar.com",
-      CLEANUP_DRY_RUN: "false",
-    }, NOW);
-    assert.deepEqual(result.deleted, [noImageRow.id, notFoundRow.id]);
-    assert.ok(warnings.some((line) => line.includes(foreignHost.id) && line.includes("host")));
-    assert.equal(deletedBatches.length, 1);
-    assert.doesNotMatch(deletedBatches[0], new RegExp(timeoutRow.id));
-    assert.doesNotMatch(deletedBatches[0], new RegExp(serverErrorRow.id));
-    assert.doesNotMatch(deletedBatches[0], new RegExp(foreignHost.id));
-  } finally {
-    console.warn = previousWarn;
-    console.log = previousLog;
-    globalThis.fetch = previousFetch;
-  }
-});
-
-test("limpieza pagina las filas antiguas más allá de 1000", async () => {
-  const previousFetch = globalThis.fetch;
-  const previousLog = console.log;
-  console.log = () => {};
-  const oldRows = Array.from({ length: 1001 }, (_, index) => publication({
-    id: `${String(index).padStart(8, "0")}-1111-1111-1111-111111111111`,
-    fecha_publicacion: "2026-10-30T12:00:00.000Z",
-    texto_ia: { cargo: `Puesto ${index}`, titulo: `Puesto ${index}`, empresa: "Empresa", descripcion: "Descripción", ubicacion: "Cali" },
-  }));
-  const { fetchMock, readOffsets } = mockCleanupFetch({ oldRows, recentRows: [] });
-  globalThis.fetch = fetchMock;
-  try {
-    const result = await runCleanup({
-      SUPABASE_URL,
-      SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
-      SITE_URL: "https://grupoavitar.com",
-      CLEANUP_DRY_RUN: "true",
-      CLEANUP_MAX_DELETES: "1000",
-    }, NOW);
-    assert.equal(result.aborted, true);
-    assert.equal(result.wouldDelete.length, 1001);
-    assert.ok(readOffsets.some((read) => read.older && read.offset === 1000));
-  } finally {
-    console.log = previousLog;
-    globalThis.fetch = previousFetch;
-  }
-});
-
-test("limpieza se omite sin clave de servicio", async () => {
-  const result = await runCleanup({
-    SUPABASE_URL,
-    SUPABASE_ANON_KEY: ANON_KEY,
-    SITE_URL: "https://grupoavitar.com",
-  }, NOW);
-  assert.deepEqual(result, {
-    deleted: [], wouldDelete: [], reasons: {}, skipped: true, dryRun: true, aborted: false,
-  });
 });
 
 test("Google Tag Manager is installed on every static page", () => {
@@ -1561,6 +1510,30 @@ test("SEO de páginas estáticas: canonical único, URLs limpias e imágenes loc
   assert.equal(new Set(titles).size, files.length);
 });
 
+test("servicio HDV permite explorar modelos y elegir uno antes de solicitar por WhatsApp", () => {
+  const html = readFileSync(new URL("../servicio-hdv.html", import.meta.url), "utf8");
+  const modelFiles = readdirSync(new URL("../assets/img/hdv/", import.meta.url));
+  assert.match(html, /id="hdvModelsCarousel"/);
+  assert.equal((html.match(/data-hdv-model="Modelo_[1-7]"/g) || []).length, 7);
+  for (let model = 1; model <= 7; model += 1) {
+    assert.ok(modelFiles.includes(`Modelo_${model}.png`));
+    assert.ok(html.includes(`/assets/img/hdv/Modelo_${model}.png`));
+    assert.match(html, new RegExp(`<option value="Modelo_${model}">Modelo ${model}<\\/option>`));
+  }
+  assert.equal((html.match(/data-bs-target="#hdvModelSelectModal"/g) || []).length, 6);
+  assert.match(html, /id="hdvModelSelectModal"/);
+  assert.match(html, /id="hdvSelectedModelPreview"/);
+  assert.match(html, /Formato ATS/);
+  assert.match(html, /documentos de soporte/);
+  assert.match(html, /descargar antecedentes/);
+  assert.match(html, /30 días de respaldo/);
+  assert.match(html, /\$15\.000/);
+  assert.match(html, /Sin anticipos/);
+  assert.match(html, /Me interesa el " \+ label/);
+  assert.match(html, /paquete completo de hoja de vida por \$15\.000 COP/);
+  assert.match(html, /encodeURIComponent\(message\)/);
+});
+
 test("el layout dinámico carga jobs.css en lugar de estilos en línea", async () => {
   const previousFetch = globalThis.fetch;
   const previousCache = globalThis.caches;
@@ -1577,7 +1550,7 @@ test("el layout dinámico carga jobs.css en lugar de estilos en línea", async (
       SITE_URL: "https://grupoavitar.com",
     });
     const html = await response.text();
-    assert.match(html, /\/assets\/css\/jobs\.css\?v=20261121/);
+    assert.match(html, /\/assets\/css\/jobs\.css\?v=20261208/);
     assert.doesNotMatch(html, /<style>/);
     assert.match(html, /href="\/about"/);
     assert.doesNotMatch(html, /href="\/[^"]*\.html/);
@@ -1593,14 +1566,21 @@ test("configuración del Worker público usa rutas y deshabilita workers_dev", (
   assert.ok(config.routes.length > 0);
   assert.equal("triggers" in config, false);
   const jobsCss = readFileSync(new URL("../assets/css/jobs.css", import.meta.url), "utf8");
+  const customCss = readFileSync(new URL("../assets/css/custom.css", import.meta.url), "utf8");
   assert.match(jobsCss, /\.jobs-hero \{/);
   assert.match(jobsCss, /\.jobs-card \{/);
+  assert.match(jobsCss, /\.jobs-card img \{[^}]*object-fit: contain/);
+  assert.match(customCss, /\.home-city-card,\s*\.home-featured-card \{/);
+  assert.match(customCss, /\.home-city-media img \{[^}]*object-fit: contain/);
+  assert.match(customCss, /\.home-jobs-results-head \{/);
+  assert.match(customCss, /\.home-jobs-results-link \{/);
+  assert.doesNotMatch(customCss, /\.home-featured-description/);
 });
 
 test("_headers replica la CSP y cachea los estáticos", () => {
   const headers = readFileSync(new URL("../_headers", import.meta.url), "utf8");
   assert.match(headers, /Content-Security-Policy: default-src 'self'/);
-  assert.match(headers, /img-src 'self' data: https:\/\/ebrwwhjmzygiryemnmcd\.supabase\.co/);
+  assert.match(headers, /img-src 'self' data: https:/);
   assert.match(headers, /X-Frame-Options: DENY/);
   assert.match(headers, /Permissions-Policy: camera=\(\)/);
   assert.match(headers, /Cross-Origin-Opener-Policy: same-origin/);

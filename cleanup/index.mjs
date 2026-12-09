@@ -1,8 +1,6 @@
-import { runCleanup } from "../worker.mjs";
-
 export default {
-  async scheduled(controller, env, ctx) {
-    await runCleanup(env, new Date(controller.scheduledTime));
+  async scheduled() {
+    console.log("Limpieza desactivada: las reglas solo filtran las vacantes mostradas.");
   },
   async fetch() {
     return new Response("No encontrado", {

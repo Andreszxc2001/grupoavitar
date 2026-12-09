@@ -1,16 +1,11 @@
-const PAGE_SIZE = 50;
+const INITIAL_QUERY_LIMIT = 50;
 const QUERY_ROW_LIMIT = 1000;
 const VACANCY_CACHE_MINUTES = 1;
 const VACANCY_STALE_MINUTES = 10;
 const FEATURED_LIMIT = 12;
 const PUBLICATION_DAYS = 15;
-const CLEANUP_IMAGE_TIMEOUT_MS = 5000;
-const CLEANUP_IMAGE_CONCURRENCY = 10;
-const CLEANUP_DELETE_BATCH = 100;
-const CLEANUP_MAX_PAGES = 50;
-const CLEANUP_DEFAULT_MAX_DELETES = 200;
+const DISPLAYED_VACANCY_STATUSES = new Set(["procesada", "vencida"]);
 const CSP_MODE = "enforce";
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BOOTSTRAP_CSS_INTEGRITY = "sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH";
 const BOOTSTRAP_JS_INTEGRITY = "sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz";
 const BOOTSTRAP_ICONS_CSS_INTEGRITY = "sha384-XGjxtQfXaH2tnPFa9x+ruJTuLE3Aa6LhHSWRr1XeTyhezb4abCG4ccI5AkVDxqC+";
@@ -31,7 +26,6 @@ const EMPLOYMENT_TYPE_PATTERNS = [
   { pattern: /prestacion de servicios|contratista|freelance/, type: "CONTRACTOR" },
   { pattern: /practica|pasantia|aprendiz/, type: "INTERN" },
 ];
-const WHATSAPP_PHONE = "573019441676";
 const FEATURED_JOBS_MARKER = "<!-- FEATURED_JOBS -->";
 const HOME_SEO_MARKER = "<!-- HOME_SEO -->";
 const PUBLICATION_FIELDS = [
@@ -40,11 +34,13 @@ const PUBLICATION_FIELDS = [
   "canal_url",
   "fecha_publicacion",
   "tipo",
+  "estado",
   "imagen_url",
   "texto_ocr",
   "texto_ia",
   "metadata",
 ].join(",");
+const VACANCY_PLACEHOLDER_IMAGE = "/assets/img/empleo-placeholder.svg";
 
 function text(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -235,26 +231,19 @@ function safeObjectPath(pathname) {
 function resolveImageUrl(imageUrl, supabaseUrl) {
   const value = text(imageUrl);
   if (!value || value.length > 2000) return "";
-  if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^https:\/\//i.test(value)) {
-    return "";
+  if (/^[a-z][a-z\d+.-]*:/i.test(value)) {
+    if (!/^https:\/\//i.test(value)) return "";
+    try {
+      const parsed = new URL(value);
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password) return "";
+      return parsed.href;
+    } catch {
+      return "";
+    }
   }
   try {
     const base = new URL(supabaseUrl);
     if (base.protocol !== "https:") return "";
-    if (/^https:\/\//i.test(value)) {
-      const parsed = new URL(value);
-      if (
-        parsed.protocol !== "https:" ||
-        parsed.host !== base.host ||
-        parsed.username ||
-        parsed.password ||
-        !parsed.pathname.startsWith(IMAGE_BUCKET_PREFIX) ||
-        !safeObjectPath(parsed.pathname.slice(IMAGE_BUCKET_PREFIX.length))
-      ) {
-        return "";
-      }
-      return parsed.href;
-    }
     const pathname = value.startsWith("/")
       ? value
       : `${IMAGE_BUCKET_PREFIX}${value.replace(/^imagenes_posts\//, "")}`;
@@ -272,11 +261,6 @@ function resolveImageUrl(imageUrl, supabaseUrl) {
   } catch {
     return "";
   }
-}
-
-function vacancyWhatsAppUrl(vacancy) {
-  const message = `Hola, vi la vacante "${vacancy.title}" en Grupo Avitar y quiero ayuda para crear una hoja de vida enfocada en esta oportunidad.`;
-  return `https://wa.me/${WHATSAPP_PHONE}?text=${encodeURIComponent(message)}`;
 }
 
 function safeExternalUrl(value) {
@@ -352,36 +336,32 @@ function publicationToVacancy(publication, supabaseUrl) {
   };
 }
 
-function activeVacancies(publications, supabaseUrl, now = new Date()) {
-  const expiryBoundary = now.getTime() - PUBLICATION_DAYS * 24 * 60 * 60 * 1000;
+function activeVacancies(publications, supabaseUrl) {
   const seen = new Set();
   const vacancies = [];
-  // Supabase ya entrega las filas ordenadas por fecha desc: no hace falta reordenar.
-  for (const publication of publications) {
+  const recentFirst = [...publications].sort(
+    (left, right) =>
+      Date.parse(right.fecha_publicacion) - Date.parse(left.fecha_publicacion),
+  );
+  for (const publication of recentFirst) {
     const publishedAt = new Date(publication.fecha_publicacion).getTime();
-    if (
-      !Number.isFinite(publishedAt) ||
-      publishedAt > now.getTime() ||
-      publishedAt <= expiryBoundary
-    ) {
-      continue;
-    }
+    if (!Number.isFinite(publishedAt)) continue;
+    const status = text(publication.estado);
+    const statusKey = normalize(status).replace(/[\s-]+/g, "_");
+    if (!DISPLAYED_VACANCY_STATUSES.has(statusKey)) continue;
     const vacancy = publicationToVacancy(publication, supabaseUrl);
-    if (!vacancy || !vacancy.imageUrl || seen.has(vacancy.duplicateKey)) continue;
+    if (!vacancy || seen.has(vacancy.duplicateKey)) continue;
+    vacancy.status = status;
+    vacancy.imageUrl ||= VACANCY_PLACEHOLDER_IMAGE;
     seen.add(vacancy.duplicateKey);
     vacancies.push(vacancy);
   }
   return vacancies;
 }
 
-function publicationQueryUrl(env, now) {
-  const cutoff = new Date(
-    now.getTime() - PUBLICATION_DAYS * 24 * 60 * 60 * 1000,
-  ).toISOString();
+function publicationQueryUrl(env) {
   const url = new URL("/rest/v1/canales_publicaciones", env.SUPABASE_URL);
   url.searchParams.set("select", PUBLICATION_FIELDS);
-  url.searchParams.set("fecha_publicacion", `gte.${cutoff}`);
-  url.searchParams.set("imagen_url", "not.is.null");
   url.searchParams.set("order", "fecha_publicacion.desc");
   url.searchParams.set("limit", String(QUERY_ROW_LIMIT));
   return url;
@@ -393,7 +373,7 @@ function supabaseReadHeaders(apiKey) {
   return headers;
 }
 
-async function fetchPublicationRows(env, now, url = publicationQueryUrl(env, now)) {
+async function fetchPublicationRows(env, url = publicationQueryUrl(env)) {
   const apiKey = supabaseReadKey(env);
   if (!apiKey) throw new Error("No hay una clave válida de solo lectura configurada.");
   const response = await fetch(url, { headers: supabaseReadHeaders(apiKey) });
@@ -410,18 +390,20 @@ async function fetchPublicationRows(env, now, url = publicationQueryUrl(env, now
 const PROCESSED_FRESH_SECONDS = 300;   // se refresca cada 5 min
 const PROCESSED_KEEP_SECONDS = 3600;   // se conserva 1 h como respaldo si Supabase falla
 
-function processedCacheKey(env) {
+function processedCacheKey(env, initial = false) {
   const siteUrl = env.SITE_URL.replace(/\/+$/, "");
-  return new Request(`${siteUrl}/__cache/vacantes-procesadas-v1`);
+  const variant = initial ? "-inicial-50" : "";
+  return new Request(`${siteUrl}/__cache/vacantes-procesadas-v5${variant}`);
 }
 
-async function buildProcessedVacancies(env, now) {
-  const rows = await fetchPublicationRows(env, now);
-  const vacancies = activeVacancies(rows, env.SUPABASE_URL, now);
-  for (const vacancy of vacancies) delete vacancy.duplicateKey;
+async function buildProcessedVacancies(env, now, initial = false) {
+  const rows = await fetchPublicationRows(env);
+  const all = activeVacancies(rows, env.SUPABASE_URL, now);
+  for (const vacancy of all) delete vacancy.duplicateKey;
+  const vacancies = initial ? all.slice(0, INITIAL_QUERY_LIMIT) : all;
   const cache = caches.default;
   await cache.put(
-    processedCacheKey(env),
+    processedCacheKey(env, initial),
     new Response(JSON.stringify(vacancies), {
       headers: {
         "Content-Type": "application/json; charset=utf-8",
@@ -433,17 +415,17 @@ async function buildProcessedVacancies(env, now) {
   return vacancies;
 }
 
-async function getVacancies(env, ctx, now) {
+async function getVacancies(env, ctx, now, initial = false) {
   const cache = caches.default;
-  const cached = await cache.match(processedCacheKey(env));
+  const cached = await cache.match(processedCacheKey(env, initial));
   if (cached) {
     const age = now.getTime() - (Number(cached.headers.get("X-Stored-At")) || 0);
     if (age > PROCESSED_FRESH_SECONDS * 1000) {
-      ctx.waitUntil(buildProcessedVacancies(env, now).catch((e) => console.warn("refresh falló", e)));
+      ctx?.waitUntil?.(buildProcessedVacancies(env, now, initial).catch((e) => console.warn("refresh falló", e)));
     }
     return cached.json();
   }
-  return buildProcessedVacancies(env, now);
+  return buildProcessedVacancies(env, now, initial);
 }
 
 function vacancyCacheKey(env, minute) {
@@ -457,9 +439,8 @@ async function getActiveVacancies(env, now) {
   const fresh = await cache.match(vacancyCacheKey(env, currentMinute));
   if (fresh) return fresh.json();
 
-  const cacheTime = new Date(currentMinute * 60000);
   try {
-    const rows = await fetchPublicationRows(env, cacheTime);
+    const rows = await fetchPublicationRows(env);
     await cache.put(
       vacancyCacheKey(env, currentMinute),
       new Response(JSON.stringify(rows), {
@@ -487,194 +468,8 @@ async function getActiveVacancies(env, now) {
   }
 }
 
-function cleanupQueryUrl(env, cutoff, olderThan, offset) {
-  const url = new URL("/rest/v1/canales_publicaciones", env.SUPABASE_URL);
-  url.searchParams.set("select", PUBLICATION_FIELDS);
-  url.searchParams.set("fecha_publicacion", olderThan ? `lte.${cutoff}` : `gt.${cutoff}`);
-  url.searchParams.set("order", "fecha_publicacion.desc");
-  url.searchParams.set("limit", String(QUERY_ROW_LIMIT));
-  if (offset > 0) url.searchParams.set("offset", String(offset));
-  return url;
-}
-
-async function fetchCleanupRows(env, cutoff, olderThan) {
-  const apiKey = supabaseCleanupKey(env);
-  if (!apiKey) throw new Error("No hay una clave válida de limpieza configurada.");
-  const rows = [];
-  for (let page = 0; page < CLEANUP_MAX_PAGES; page += 1) {
-    const offset = page * QUERY_ROW_LIMIT;
-    const response = await fetch(cleanupQueryUrl(env, cutoff, olderThan, offset), {
-      headers: {
-        apikey: apiKey,
-        Authorization: `Bearer ${apiKey}`,
-      },
-    });
-    if (!response.ok) {
-      console.error("Supabase cleanup read failed", response.status);
-      throw new Error("No fue posible consultar las publicaciones para la limpieza.");
-    }
-    const batch = await response.json();
-    if (!Array.isArray(batch)) throw new Error("Respuesta inválida de Supabase.");
-    rows.push(...batch);
-    if (batch.length < QUERY_ROW_LIMIT) return rows;
-  }
-  console.error(`[limpieza] Se alcanzó el tope de ${CLEANUP_MAX_PAGES} páginas; no se eliminará nada.`);
-  throw new Error("Se alcanzó el tope de páginas de limpieza.");
-}
-
-async function imageExists(url) {
-  try {
-    const response = await fetch(url, {
-      method: "HEAD",
-      signal: AbortSignal.timeout(CLEANUP_IMAGE_TIMEOUT_MS),
-    });
-    if (response.ok) return true;
-    if (response.status === 405 || response.status === 501) {
-      const fallback = await fetch(url, {
-        headers: { Range: "bytes=0-0" },
-        signal: AbortSignal.timeout(CLEANUP_IMAGE_TIMEOUT_MS),
-      });
-      if (fallback.ok) return true;
-      return fallback.status === 404 || fallback.status === 410 ? false : null;
-    }
-    return response.status === 404 || response.status === 410 ? false : null;
-  } catch {
-    return null;
-  }
-}
-
-async function deletePublicationIds(env, ids) {
-  const key = supabaseCleanupKey(env);
-  if (!key) {
-    throw new Error("Se requiere una clave de servicio válida para eliminar publicaciones.");
-  }
-  const url = new URL("/rest/v1/canales_publicaciones", env.SUPABASE_URL);
-  url.searchParams.set("id", `in.(${ids.join(",")})`);
-  const response = await fetch(url, {
-    method: "DELETE",
-    headers: {
-      apikey: key,
-      Authorization: `Bearer ${key}`,
-      Prefer: "return=minimal",
-    },
-  });
-  if (!response.ok) {
-    console.error("Supabase cleanup delete failed", response.status);
-    throw new Error("No fue posible eliminar las publicaciones vencidas.");
-  }
-}
-
-async function runCleanup(env, now = new Date()) {
-  if (!supabaseCleanupKey(env)) {
-    console.warn("Limpieza omitida: no hay una clave de servicio válida.");
-    return { deleted: [], wouldDelete: [], reasons: {}, skipped: true, dryRun: true, aborted: false };
-  }
-  if (!validCleanupEnvironment(env)) throw new Error("Configuración del Worker de limpieza incompleta.");
-
-  const rawMaxDeletes = text(env.CLEANUP_MAX_DELETES) || String(CLEANUP_DEFAULT_MAX_DELETES);
-  const maxDeletes = Number(rawMaxDeletes);
-  if (!Number.isSafeInteger(maxDeletes) || maxDeletes < 1 || maxDeletes > 1000) {
-    console.error(`[limpieza] CLEANUP_MAX_DELETES no válido: ${rawMaxDeletes.slice(0, 20)}`);
-    throw new Error("CLEANUP_MAX_DELETES no válido.");
-  }
-  const dryRun = (text(env.CLEANUP_DRY_RUN) || "true") !== "false";
-  const cutoff = new Date(now.getTime() - PUBLICATION_DAYS * 24 * 60 * 60 * 1000).toISOString();
-  const [oldRows, recentRows] = await Promise.all([
-    fetchCleanupRows(env, cutoff, true),
-    fetchCleanupRows(env, cutoff, false),
-  ]);
-
-  const reasons = new Map();
-  const addForDeletion = (row, reason) => {
-    const id = text(row.id);
-    if (UUID_PATTERN.test(id)) reasons.set(id, reason);
-  };
-
-  for (const row of oldRows) {
-    if (isVacancy(row)) addForDeletion(row, `antigua (${text(row.fecha_publicacion).slice(0, 40)})`);
-  }
-
-  const imageCandidates = [];
-  for (const row of recentRows) {
-    if (!isVacancy(row)) continue;
-    const id = text(row.id);
-    if (!UUID_PATTERN.test(id) || reasons.has(id)) continue;
-    if (!text(row.imagen_url)) {
-      addForDeletion(row, "sin imagen");
-      continue;
-    }
-    const imageUrl = resolveImageUrl(row.imagen_url, env.SUPABASE_URL);
-    if (!imageUrl) {
-      console.warn(`[limpieza] Imagen con host o ruta no permitida en ${id}; no se eliminará.`);
-      continue;
-    }
-    imageCandidates.push({ id, imageUrl });
-  }
-
-  for (let index = 0; index < imageCandidates.length; index += CLEANUP_IMAGE_CONCURRENCY) {
-    const batch = imageCandidates.slice(index, index + CLEANUP_IMAGE_CONCURRENCY);
-    const results = await Promise.all(batch.map((item) => imageExists(item.imageUrl)));
-    batch.forEach((item, position) => {
-      if (results[position] === false) {
-        reasons.set(item.id, `imagen no encontrada (${item.imageUrl})`);
-      }
-    });
-  }
-
-  const ids = [...reasons.keys()];
-  for (const id of ids) {
-    console.log(`[limpieza] ${dryRun ? "Eliminaría" : "Eliminar"} vacante ${id}: ${reasons.get(id)}`);
-  }
-  if (ids.length > maxDeletes) {
-    console.error(`[limpieza] ${ids.length} candidatos superan el tope de ${maxDeletes}; no se eliminará nada.`);
-    return {
-      deleted: [],
-      wouldDelete: ids,
-      reasons: Object.fromEntries(reasons),
-      skipped: false,
-      dryRun,
-      aborted: true,
-    };
-  }
-  if (dryRun) {
-    console.log(`[limpieza] Modo prueba: ${ids.length} vacantes no eliminadas.`);
-    return {
-      deleted: [],
-      wouldDelete: ids,
-      reasons: Object.fromEntries(reasons),
-      skipped: false,
-      dryRun: true,
-      aborted: false,
-    };
-  }
-  for (let index = 0; index < ids.length; index += CLEANUP_DELETE_BATCH) {
-    await deletePublicationIds(env, ids.slice(index, index + CLEANUP_DELETE_BATCH));
-  }
-  console.log(`[limpieza] ${ids.length} vacantes eliminadas.`);
-  return {
-    deleted: ids,
-    wouldDelete: ids,
-    reasons: Object.fromEntries(reasons),
-    skipped: false,
-    dryRun: false,
-    aborted: false,
-  };
-}
-
-function contentSecurityPolicy(env) {
-  let supabaseHost = "";
-  try {
-    supabaseHost = new URL(env.SUPABASE_URL).hostname;
-  } catch {
-    supabaseHost = "";
-  }
-  const imgSources = [
-    "'self'",
-    "data:",
-    supabaseHost ? `https://${supabaseHost}` : "",
-    "https://www.googletagmanager.com",
-    "https://www.google-analytics.com",
-  ].filter(Boolean);
+function contentSecurityPolicy() {
+  const imgSources = ["'self'", "data:", "https:"];
   const directives = [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://cdn.jsdelivr.net",
@@ -815,8 +610,8 @@ function layout({ title, description, canonical, image, body, robots = "index,fo
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@400;600;700;800&display=swap" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="${BOOTSTRAP_CSS_INTEGRITY}" crossorigin="anonymous">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet" integrity="${BOOTSTRAP_ICONS_CSS_INTEGRITY}" crossorigin="anonymous">
-  <link href="/assets/css/custom.css?v=20261121" rel="stylesheet">
-  <link href="/assets/css/jobs.css?v=20261121" rel="stylesheet">
+  <link href="/assets/css/custom.css?v=20261125" rel="stylesheet">
+  <link href="/assets/css/jobs.css?v=20261208.3" rel="stylesheet">
 </head>
 <body>
   <!-- Google Tag Manager (noscript) -->
@@ -896,13 +691,15 @@ function layout({ title, description, canonical, image, body, robots = "index,fo
       }
       if (typeof gtag === "function") gtag("event", "view_vacancy", vacancy);
       pushToDataLayer("view_vacancy");
-      var cta = document.getElementById("vacancy-whatsapp-cta");
-      if (cta) {
-        cta.addEventListener("click", function () {
-          if (typeof gtag === "function") gtag("event", "vacancy_whatsapp_click", vacancy);
-          pushToDataLayer("vacancy_whatsapp_click");
-        });
-      }
+      ["vacancy-resume-cta", "vacancy-resume-modal-cta"].forEach(function (ctaId) {
+        var cta = document.getElementById(ctaId);
+        if (cta) {
+          cta.addEventListener("click", function () {
+            if (typeof gtag === "function") gtag("event", "vacancy_resume_service_click", vacancy);
+            pushToDataLayer("vacancy_resume_service_click");
+          });
+        }
+      });
     })();
   </script>` : ""}
 </body>
@@ -1045,6 +842,37 @@ function cityLinks(vacancies, siteUrl) {
   </section>`;
 }
 
+function homeCityCards(vacancies, siteUrl) {
+  const cities = cityGroups(vacancies)
+    .filter((city) => city.count > 0 && city.label !== city.label.toUpperCase() && !/consultar con el empleador/i.test(city.label))
+    .slice(0, 6);
+  if (!cities.length) return "";
+  return `<section class="home-cities" aria-labelledby="home-cities-title">
+    <div class="home-cities-head">
+      <div>
+        <span class="eyebrow">Explora cerca de ti</span>
+        <h3 id="home-cities-title">Empleos por ciudad</h3>
+        <p>Elige una ciudad y descubre las oportunidades más recientes.</p>
+      </div>
+      <a class="home-cities-all" href="${escapeHtml(`${siteUrl}/empleos`)}">Ver todas <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+    </div>
+    <div class="row g-3">${cities.map((city) => {
+      const href = city.count >= 3
+        ? `${siteUrl}/empleos/ciudad/${city.slug}`
+        : `${siteUrl}/empleos?ciudad=${encodeURIComponent(city.label)}`;
+      const thumbnail = city.vacancies[0]?.imageUrl;
+      return `<div class="col-6 col-md-4 col-lg-2">
+        <a class="home-city-card" href="${escapeHtml(href)}">
+          ${thumbnail ? `<span class="home-city-media"><img src="${escapeHtml(thumbnail)}" alt="Vacantes en ${escapeHtml(city.label)}" loading="lazy" decoding="async"></span>` : ""}
+          <span class="home-city-name">${escapeHtml(city.label)}</span>
+          <span class="home-city-count">${city.count} ${city.count === 1 ? "vacante" : "vacantes"}</span>
+          <span class="home-city-cta">Ver empleos <i class="bi bi-arrow-right" aria-hidden="true"></i></span>
+        </a>
+      </div>`;
+    }).join("")}</div>
+  </section>`;
+}
+
 function parseCityRoute(pathname) {
   const match = pathname.match(/^\/empleos\/ciudad\/([^/]+)$/);
   const slug = match?.[1] || "";
@@ -1117,7 +945,8 @@ function jobPostingJsonLd(vacancy, siteUrl) {
 }
 
 function listingCard(vacancy, siteUrl) {
-  const image = `<img src="${escapeHtml(vacancy.imageUrl)}" alt="${escapeHtml(vacancy.title)}" loading="lazy" decoding="async">`;
+  const detailUrl = `${siteUrl}/empleos/${vacancy.slug}`;
+  const image = `<a class="jobs-card-media-link" href="${escapeHtml(detailUrl)}" aria-label="${escapeHtml(`Ver detalle de ${vacancy.title}`)}"><img src="${escapeHtml(vacancy.imageUrl)}" alt="${escapeHtml(vacancy.title)}" loading="lazy" decoding="async"></a>`;
   const aiText = displayValue(vacancy.aiText, "");
   const description = aiText
     ? `<p class="jobs-card-description">${escapeHtml(aiText.slice(0, 320))}${aiText.length > 320 ? "…" : ""}</p>`
@@ -1132,19 +961,35 @@ function listingCard(vacancy, siteUrl) {
     `<li><strong>Contacto:</strong> ${escapeHtml(displayValue(vacancy.contactLabel))}</li>`,
     `<li><time datetime="${escapeHtml(vacancy.publishedAt)}">${escapeHtml(formatDate(vacancy.publishedAt))}</time></li>`,
   ].join("");
+  const status = vacancy.status || "Vacante";
+  const statusClass = normalize(vacancy.status).startsWith("vencid") ? " jobs-card-label-expired" : "";
   return `<article class="col-md-6 col-xl-4">
     <div class="jobs-card">
       <div class="jobs-card-media">${image}</div>
       <div class="jobs-card-body">
-        <span class="jobs-card-label">Vacante</span>
+        <span class="jobs-card-label${statusClass}">${escapeHtml(status)}</span>
         <h3 class="jobs-card-title">${escapeHtml(vacancy.title)}</h3>
         <ul class="jobs-card-facts">${facts}</ul>
         <p class="jobs-card-salary">Salario: ${escapeHtml(displayValue(vacancy.salary))}</p>
         ${description}
         ${requirements}
-        <a class="jobs-card-action btn btn-primary" href="${escapeHtml(`${siteUrl}/empleos/${vacancy.slug}`)}"><span>Ver detalle</span><i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+        <a class="jobs-card-action btn btn-primary" href="${escapeHtml(detailUrl)}"><span>Ver detalle</span><i class="bi bi-arrow-right" aria-hidden="true"></i></a>
       </div>
     </div>
+  </article>`;
+}
+
+function homeFeaturedCard(vacancy, siteUrl) {
+  const detailUrl = `${siteUrl}/empleos/${vacancy.slug}`;
+  const meta = `Empresa: ${displayValue(vacancy.company)} · ${formatDate(vacancy.publishedAt)}`;
+  return `<article class="col-md-4 col-xl-3">
+    <a class="home-featured-card" href="${escapeHtml(detailUrl)}">
+      <span class="home-city-media"><img src="${escapeHtml(vacancy.imageUrl)}" alt="${escapeHtml(vacancy.title)}" loading="lazy" decoding="async"></span>
+      <span class="home-featured-status${normalize(vacancy.status).startsWith("vencid") ? " home-featured-status-expired" : ""}">${escapeHtml(vacancy.status || "Vacante")}</span>
+      <span class="home-city-name">${escapeHtml(vacancy.title)}</span>
+      <span class="home-city-count">${escapeHtml(meta)}</span>
+      <span class="home-city-cta">Ver detalle <i class="bi bi-arrow-right" aria-hidden="true"></i></span>
+    </a>
   </article>`;
 }
 
@@ -1153,8 +998,8 @@ function renderFeaturedJobs(vacancies, env) {
   const featured = vacancies.slice(0, FEATURED_LIMIT);
   const total = vacancies.length;
   const content = featured.length
-    ? `<div class="row g-4">${featured.map((vacancy) => listingCard(vacancy, siteUrl)).join("")}</div>`
-    : '<p class="card-premium">No hay vacantes vigentes para mostrar en este momento.</p>';
+    ? `<div class="row g-4">${featured.map((vacancy) => homeFeaturedCard(vacancy, siteUrl)).join("")}</div>`
+    : '<p class="card-premium">No hay vacantes publicadas para mostrar en este momento.</p>';
   return `<section class="section bg-soft home-jobs-section" aria-labelledby="home-jobs-title">
     ${itemListJsonLd(featured, siteUrl)}
     <div class="container">
@@ -1168,7 +1013,7 @@ function renderFeaturedJobs(vacancies, env) {
           <span class="home-jobs-search-icon"><i class="bi bi-briefcase" aria-hidden="true"></i></span>
           <div>
             <h3>Encuentra tu próxima oportunidad</h3>
-            <p>Busca entre las vacantes activas por cargo, empresa o palabra clave.</p>
+            <p>Busca vacantes publicadas por cargo, empresa o palabra clave.</p>
           </div>
         </div>
         <form class="home-jobs-search" action="/empleos" method="get" role="search">
@@ -1179,14 +1024,21 @@ function renderFeaturedJobs(vacancies, env) {
           </div>
           <button class="btn btn-primary" type="submit">Buscar <i class="bi bi-arrow-right" aria-hidden="true"></i></button>
         </form>
-        <span class="home-jobs-count"><strong>${total}</strong> ${total === 1 ? "vacante disponible" : "vacantes disponibles"}<small class="d-block fw-normal">Publicadas y vigentes</small></span>
+        <span class="home-jobs-count"><strong>${total}</strong> ${total === 1 ? "vacante publicada" : "vacantes publicadas"}<small class="d-block fw-normal">Procesadas y vencidas</small></span>
       </div>
       <div class="home-jobs-results-head">
-        <h3>Vacantes destacadas</h3>
-        <span><i class="bi bi-lightning-charge" aria-hidden="true"></i> Actualizadas constantemente</span>
+        <div>
+          <span class="home-jobs-results-kicker">Selección reciente</span>
+          <h3>Vacantes destacadas</h3>
+          <p>Las oportunidades más nuevas, con imagen y datos verificados.</p>
+        </div>
+        <div class="home-jobs-results-meta">
+          <span class="home-jobs-live"><i class="bi bi-lightning-charge" aria-hidden="true"></i> Actualizadas constantemente</span>
+          <a class="home-jobs-results-link" href="${escapeHtml(`${siteUrl}/empleos`)}">Ver todas <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+        </div>
       </div>
       ${content}
-      ${cityLinks(vacancies, siteUrl)}
+      ${homeCityCards(vacancies, siteUrl)}
       <div class="mt-5 text-center">
         <a class="btn btn-primary btn-lg" href="/empleos">Ver todas las vacantes <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
       </div>
@@ -1195,12 +1047,11 @@ function renderFeaturedJobs(vacancies, env) {
 }
 
 function parseListingFilters(url) {
-  const rawPage = url.searchParams.get("page") || "1";
-  if (!/^[1-9]\d*$/.test(rawPage)) return null;
   const searchTerm = (url.searchParams.get("q") || "").trim().slice(0, 100);
   const cityTerm = (url.searchParams.get("ciudad") || "").trim().slice(0, 80);
   const startDate = (url.searchParams.get("desde") || "").trim();
   const endDate = (url.searchParams.get("hasta") || "").trim();
+  const statusTerm = (url.searchParams.get("estado") || "").trim().slice(0, 80);
   if (
     !isValidDateFilter(startDate) ||
     !isValidDateFilter(endDate) ||
@@ -1208,23 +1059,15 @@ function parseListingFilters(url) {
   ) {
     return null;
   }
-  const filtersApplied = Boolean(searchTerm || cityTerm || startDate || endDate);
-  const page = Number(rawPage);
-  if (!Number.isSafeInteger(page)) return null;
-  return { searchTerm, cityTerm, startDate, endDate, filtersApplied, page };
-}
-
-function parsePageNumber(url) {
-  const rawPage = url.searchParams.get("page") || "1";
-  if (!/^[1-9]\d*$/.test(rawPage)) return null;
-  const page = Number(rawPage);
-  return Number.isSafeInteger(page) && page > 0 ? page : null;
+  const filtersApplied = Boolean(searchTerm || cityTerm || startDate || endDate || statusTerm);
+  return { searchTerm, cityTerm, startDate, endDate, statusTerm, filtersApplied };
 }
 
 function renderListing(request, env, vacancies, filters) {
-  const { searchTerm, cityTerm, startDate, endDate, filtersApplied, page } = filters;
+  const { searchTerm, cityTerm, startDate, endDate, statusTerm, filtersApplied } = filters;
   const searchWords = normalize(searchTerm).split(/\s+/).filter(Boolean);
   const normalizedCity = normalize(cityTerm);
+  const normalizedStatus = normalize(statusTerm);
   const filteredVacancies = vacancies.filter((vacancy) => {
     const searchableText = normalize([
       vacancy.title,
@@ -1243,45 +1086,32 @@ function renderListing(request, env, vacancies, filters) {
     return (
       searchWords.every((word) => searchableText.includes(word)) &&
       (!normalizedCity || citySearchText.includes(normalizedCity)) &&
+      (!normalizedStatus || normalize(vacancy.status) === normalizedStatus) &&
       (!startDate || publishedDate >= startDate) &&
       (!endDate || publishedDate <= endDate)
     );
   });
-  const totalPages = Math.max(1, Math.ceil(filteredVacancies.length / PAGE_SIZE));
-  if (page > totalPages) {
-    return htmlResponse(request, "<!doctype html><title>Página no encontrada</title>", 404, {}, env);
-  }
-
   const siteUrl = env.SITE_URL.replace(/\/+$/, "");
-  const canonical = `${siteUrl}/empleos${page > 1 ? `?page=${page}` : ""}`;
-  const pageItems = filteredVacancies.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-  const cards = pageItems.map((vacancy) => listingCard(vacancy, siteUrl)).join("");
-  const pagination = totalPages > 1
-    ? `<nav class="jobs-pagination d-flex justify-content-center gap-2 mt-5" aria-label="Paginación">${Array.from({ length: totalPages }, (_, index) => {
-        const pageNumber = index + 1;
-        const query = new URLSearchParams();
-        if (searchTerm) query.set("q", searchTerm);
-        if (cityTerm) query.set("ciudad", cityTerm);
-        if (startDate) query.set("desde", startDate);
-        if (endDate) query.set("hasta", endDate);
-        if (pageNumber > 1) query.set("page", String(pageNumber));
-        const queryString = query.toString();
-        const href = queryString ? `/empleos?${queryString}` : "/empleos";
-        return `<a class="btn btn-light-custom ${pageNumber === page ? "active" : ""}" href="${escapeHtml(href)}"${pageNumber === page ? ' aria-current="page"' : ""}>${pageNumber}</a>`;
-      }).join("")}</nav>`
-    : "";
+  const canonical = `${siteUrl}/empleos`;
+  const cards = filteredVacancies.map((vacancy) => listingCard(vacancy, siteUrl)).join("");
   const description =
     filtersApplied
-      ? `Resultados de búsqueda${searchTerm ? ` para ${searchTerm}` : ""}${cityTerm ? ` en ${cityTerm}` : ""} en las ofertas laborales vigentes de Grupo Avitar.`
-      : pageItems[0]?.title
-      ? `Ofertas laborales vigentes en Grupo Avitar. Consulta vacantes como ${pageItems[0].title}${pageItems[0].location ? ` en ${pageItems[0].location}` : ""}.`
-      : "Consulta las ofertas laborales vigentes publicadas en los canales de Grupo Avitar.";
+      ? `Resultados de búsqueda${searchTerm ? ` para ${searchTerm}` : ""}${cityTerm ? ` en ${cityTerm}` : ""} en las ofertas laborales publicadas por Grupo Avitar.`
+      : filteredVacancies[0]?.title
+      ? `Ofertas laborales publicadas por Grupo Avitar. Consulta vacantes como ${filteredVacancies[0].title}${filteredVacancies[0].location ? ` en ${filteredVacancies[0].location}` : ""}.`
+      : "Consulta las ofertas laborales publicadas en los canales de Grupo Avitar.";
   const emptyMessage = filtersApplied
     ? "No encontramos vacantes con esos filtros. <a href=\"/empleos\">Ver todas las vacantes</a>."
-    : "No hay ofertas laborales vigentes por el momento. Vuelve pronto para consultar nuevas publicaciones.";
+    : "No hay ofertas laborales publicadas por el momento. Vuelve pronto para consultar nuevas publicaciones.";
   const cityOptions = [...new Set(vacancies.map((vacancy) => vacancy.location).filter((value) => !isUnavailable(value)))]
     .sort((left, right) => left.localeCompare(right, "es"))
     .map((city) => `<option value="${escapeHtml(city)}"></option>`)
+    .join("");
+  const statusOptions = [
+    ["procesada", "Procesadas"],
+    ["vencida", "Vencidas"],
+  ]
+    .map(([value, label]) => `<option value="${value}"${normalize(value) === normalizedStatus ? " selected" : ""}>${label}</option>`)
     .join("");
   const body = `<main class="jobs-page">
     <header class="jobs-hero">
@@ -1292,8 +1122,8 @@ function renderListing(request, env, vacancies, filters) {
             <h1>Encuentra una oportunidad para dar el siguiente paso</h1>
             <p>Vacantes compartidas por los canales de origen, con información publicada recientemente.</p>
             <div class="jobs-hero-stats">
-              <div class="jobs-hero-count"><strong>${filteredVacancies.length}</strong><span>${filtersApplied ? "resultados encontrados" : filteredVacancies.length === 1 ? "vacante activa" : "vacantes activas"}</span></div>
-              <span class="jobs-validity">Cada publicación se mantiene durante 15 días</span>
+              <div class="jobs-hero-count"><strong>${filteredVacancies.length}</strong><span>${filtersApplied ? "resultados encontrados" : filteredVacancies.length === 1 ? "vacante publicada" : "vacantes publicadas"}</span></div>
+              <span class="jobs-validity">El estado se muestra como está registrado</span>
             </div>
           </div>
           <div class="col-lg-5">
@@ -1302,7 +1132,7 @@ function renderListing(request, env, vacancies, filters) {
                 <div class="jobs-art-top"><span>Grupo Avitar</span><span class="jobs-art-status">Actualizadas</span></div>
                 <span class="jobs-art-icon"><i class="bi bi-briefcase" aria-hidden="true"></i></span>
                 <h2>Oportunidades laborales</h2>
-                <p>Consulta los detalles y la publicación de origen de cada vacante.</p>
+                <p>Consulta los detalles y la publicación de origen de cada oferta.</p>
               </div>
             </div>
           </div>
@@ -1313,11 +1143,11 @@ function renderListing(request, env, vacancies, filters) {
     <div class="container">
       <header class="jobs-section-head">
         <div>
-          <span class="eyebrow">Oportunidades vigentes</span>
+          <span class="eyebrow">Vacantes publicadas</span>
           <h2>Vacantes disponibles</h2>
-          <p>Solo ofertas laborales identificadas y aún vigentes.</p>
+          <p>Las ofertas vencidas permanecen identificadas con su estado.</p>
         </div>
-        <span class="jobs-result-count">${filteredVacancies.length} ${filteredVacancies.length === 1 ? "resultado" : "resultados"}<small class="d-block fw-normal">${filtersApplied ? "Mostrando todas las coincidencias" : `Mostrando ${pageItems.length} en esta página`}</small></span>
+          <span class="jobs-result-count">${filteredVacancies.length} ${filteredVacancies.length === 1 ? "resultado" : "resultados"}<small class="d-block fw-normal">${filtersApplied ? "Mostrando todas las coincidencias" : `Mostrando ${filteredVacancies.length} en esta vista`}</small></span>
       </header>
       <form class="jobs-search" action="/empleos" method="get" role="search">
         <div class="jobs-search-field">
@@ -1337,13 +1167,20 @@ function renderListing(request, env, vacancies, filters) {
           <label for="jobs-end-date">Publicada hasta</label>
           <input id="jobs-end-date" class="form-control" type="date" name="hasta" value="${escapeHtml(endDate)}">
         </div>
+        <div class="jobs-search-field">
+          <label for="jobs-status">Estado</label>
+          <select id="jobs-status" class="form-control" name="estado">
+            <option value="">Todas</option>
+            ${statusOptions}
+          </select>
+        </div>
         <div class="jobs-search-actions">
           <button class="btn btn-primary" type="submit">Filtrar</button>
           ${filtersApplied ? '<a class="btn btn-light-custom d-flex align-items-center" href="/empleos">Limpiar</a>' : ""}
         </div>
       </form>
-      ${pageItems.length
-        ? `<div class="row g-4">${cards}</div>${pagination}`
+      ${filteredVacancies.length
+        ? `<div class="row g-4">${cards}</div>`
         : `<p class="card-premium">${emptyMessage}</p>`}
     </div>
     </section>
@@ -1352,12 +1189,12 @@ function renderListing(request, env, vacancies, filters) {
   return htmlResponse(
     request,
     layout({
-      title: `${searchTerm ? `Resultados para ${searchTerm}` : cityTerm ? `Empleos en ${cityTerm}` : "Empleos en Colombia"}${page > 1 ? ` — página ${page}` : ""} | Grupo Avitar`,
+      title: `${searchTerm ? `Resultados para ${searchTerm}` : cityTerm ? `Empleos en ${cityTerm}` : "Empleos en Colombia"} | Grupo Avitar`,
       description,
       canonical,
       body,
       robots: filtersApplied ? "noindex,follow" : "index,follow",
-      structuredData: filtersApplied ? "" : itemListJsonLd(pageItems, siteUrl),
+      structuredData: filtersApplied ? "" : itemListJsonLd(filteredVacancies, siteUrl),
     }),
     200,
     {},
@@ -1365,37 +1202,19 @@ function renderListing(request, env, vacancies, filters) {
   );
 }
 
-function renderCityPage(request, env, vacancies, city, page) {
+function renderCityPage(request, env, vacancies, city) {
   const siteUrl = env.SITE_URL.replace(/\/+$/, "");
-  const totalPages = Math.max(1, Math.ceil(city.count / PAGE_SIZE));
-  if (page > totalPages) {
-    return unavailableDetailPage(request, env, {
-      status: 404,
-      title: "Página de ciudad no encontrada | Grupo Avitar",
-      heading: "No encontramos esta página de empleos",
-      message: "La ciudad no tiene tantas vacantes activas. Revisa el listado general de empleos.",
-      cacheControl: "no-store",
-    });
-  }
-  const pageItems = city.vacancies.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const companyCount = new Set(
     city.vacancies
       .map((vacancy) => displayValue(vacancy.company, ""))
       .filter((company) => company && !isUnavailable(company)),
   ).size;
-  const vacancyWord = city.count === 1 ? "vacante activa" : "vacantes activas";
+  const vacancyWord = city.count === 1 ? "vacante publicada" : "vacantes publicadas";
   const companyWord = companyCount === 1 ? "empresa" : "empresas";
   const summary = `Hay ${city.count} ${vacancyWord} en ${city.label}${companyCount ? `, publicadas por ${companyCount} ${companyWord}` : ""}.`;
-  const canonical = `${siteUrl}/empleos/ciudad/${city.slug}${page > 1 ? `?page=${page}` : ""}`;
+  const canonical = `${siteUrl}/empleos/ciudad/${city.slug}`;
   const title = `Empleos en ${city.label}: ${city.count} ${vacancyWord} | Grupo Avitar`;
-  const description = `${summary} Consulta las ofertas vigentes y postúlate con el contacto publicado por cada anunciante.`;
-  const pagination = totalPages > 1
-    ? `<nav class="jobs-pagination d-flex justify-content-center gap-2 mt-5" aria-label="Paginación">${Array.from({ length: totalPages }, (_, index) => {
-        const pageNumber = index + 1;
-        const href = `/empleos/ciudad/${city.slug}${pageNumber > 1 ? `?page=${pageNumber}` : ""}`;
-        return `<a class="btn btn-light-custom ${pageNumber === page ? "active" : ""}" href="${escapeHtml(href)}"${pageNumber === page ? ' aria-current="page"' : ""}>${pageNumber}</a>`;
-      }).join("")}</nav>`
-    : "";
+  const description = `${summary} Consulta el estado y los datos publicados por cada anunciante.`;
   const body = `<main class="jobs-page jobs-city-page">
     <header class="jobs-hero">
       <div class="container">
@@ -1406,7 +1225,7 @@ function renderCityPage(request, env, vacancies, city, page) {
             <p>${escapeHtml(summary)}</p>
             <div class="jobs-hero-stats">
               <div class="jobs-hero-count"><strong>${city.count}</strong><span>${vacancyWord}</span></div>
-              <span class="jobs-validity">Publicaciones vigentes durante 15 días</span>
+              <span class="jobs-validity">El estado se muestra como está registrado</span>
             </div>
           </div>
           <div class="col-lg-4">
@@ -1432,10 +1251,9 @@ function renderCityPage(request, env, vacancies, city, page) {
             <h2>Vacantes disponibles</h2>
             <p>${escapeHtml(summary)}</p>
           </div>
-          <span class="jobs-result-count">${city.count} ${vacancyWord}<small class="d-block fw-normal">Mostrando ${pageItems.length} en esta página</small></span>
+          <span class="jobs-result-count">${city.count} ${vacancyWord}<small class="d-block fw-normal">Mostrando ${city.vacancies.length} en esta vista</small></span>
         </header>
-        <div class="row g-4">${pageItems.map((vacancy) => listingCard(vacancy, siteUrl)).join("")}</div>
-        ${pagination}
+        <div class="row g-4">${city.vacancies.map((vacancy) => listingCard(vacancy, siteUrl)).join("")}</div>
       </div>
     </section>
     ${cityLinks(vacancies, siteUrl)}
@@ -1451,7 +1269,7 @@ function renderCityPage(request, env, vacancies, city, page) {
         { name: "Inicio", url: `${siteUrl}/` },
         { name: "Empleos", url: `${siteUrl}/empleos` },
         { name: city.label, url: canonical },
-      ])}${itemListJsonLd(pageItems, siteUrl)}`,
+      ])}${itemListJsonLd(city.vacancies, siteUrl)}`,
     }),
     200,
     {},
@@ -1500,7 +1318,6 @@ function renderDetail(request, env, vacancies, slug) {
   const originalChannel = vacancy.channelUrl
     ? `<a class="btn btn-light-custom" href="${escapeHtml(vacancy.channelUrl)}" rel="nofollow noopener noreferrer" target="_blank"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> Consultar canal original</a>`
     : "";
-  const whatsappUrl = escapeHtml(vacancyWhatsAppUrl(vacancy));
   const reportUrl = escapeHtml(
     `mailto:contacto@grupoavitar.com?subject=${encodeURIComponent(`Reporte de vacante: ${vacancy.slug}`)}`,
   );
@@ -1525,30 +1342,31 @@ function renderDetail(request, env, vacancies, slug) {
       <div class="jobs-detail-grid">
         <article class="jobs-detail-main">
           <header class="jobs-detail-header">
-            <span class="jobs-detail-status">Publicación reciente</span>
+            <span class="jobs-detail-status${normalize(vacancy.status).startsWith("vencid") ? " jobs-detail-status-expired" : ""}">${escapeHtml(vacancy.status || "Vacante")}</span>
             <h1 class="jobs-detail-title">${escapeHtml(vacancy.title)}</h1>
             <p class="jobs-detail-subtitle">${subtitle}</p>
           </header>
-          <figure class="jobs-detail-visual">${image}</figure>
-          <section class="jobs-detail-description">
-            <h2>Descripción de la vacante</h2>
-            <p class="jobs-detail-copy">${escapeHtml(description)}</p>
-            <h2>Requisitos</h2>
-            <p class="jobs-detail-copy">${escapeHtml(requirements)}</p>
-          </section>
+          <figure class="jobs-detail-visual">
+            <button type="button" class="jobs-detail-image-trigger" data-bs-toggle="modal" data-bs-target="#vacancyApplyModal" aria-label="${escapeHtml(`Ver imagen y cómo postularse a ${vacancy.title}`)}">
+              ${image}
+              <span class="jobs-detail-image-hint"><i class="bi bi-arrows-angle-expand" aria-hidden="true"></i> Toca la imagen para ver cómo aplicar</span>
+            </button>
+          </figure>
         </article>
         <aside class="jobs-detail-sidebar" aria-label="Información de la vacante">
           <section class="jobs-detail-apply">
             <h2>Cómo postularte</h2>
-            <p>Usa el contacto publicado por el anunciante. Grupo Avitar no recibe ni tramita postulaciones.</p>
+            <p>Los datos de contacto y las instrucciones para aplicar están en la imagen de la vacante.</p>
+            <div class="jobs-detail-actions">
+              <button type="button" class="btn jobs-detail-apply-button" data-bs-toggle="modal" data-bs-target="#vacancyApplyModal">
+                <i class="bi bi-send-check" aria-hidden="true"></i> Aplicar
+              </button>
+              <a id="vacancy-resume-cta" class="btn jobs-detail-resume-button" href="/servicio-hdv" aria-label="${escapeHtml(`Crear hoja de vida para postularte a ${vacancy.title}`)}"><i class="bi bi-file-earmark-person" aria-hidden="true"></i> Crear hoja de vida</a>
+            </div>
+            <p class="jobs-detail-cta-copy">Servicio opcional e independiente del proceso de selección.</p>
             <p class="jobs-detail-apply-contact">${contactValue}</p>
             ${originalChannel}
             <a class="btn btn-primary" href="/empleos"><i class="bi bi-arrow-left" aria-hidden="true"></i> Ver todas las vacantes</a>
-          </section>
-          <section class="jobs-detail-optional">
-            <h2>Servicio opcional de Grupo Avitar</h2>
-            <p class="jobs-detail-cta-copy">¿Quieres postularte con una hoja de vida clara y enfocada en este cargo? Te ayudamos a prepararla; este servicio es opcional e independiente de la vacante.</p>
-            <a id="vacancy-whatsapp-cta" class="btn jobs-whatsapp-button" href="${whatsappUrl}" target="_blank" rel="noopener noreferrer" aria-label="${escapeHtml(`Solicitar hoja de vida para ${vacancy.title} por WhatsApp`)}"><i class="bi bi-whatsapp" aria-hidden="true"></i> Crear mi hoja de vida</a>
           </section>
           <section class="jobs-detail-summary">
             <h2>Información clave</h2>
@@ -1561,9 +1379,60 @@ function renderDetail(request, env, vacancies, slug) {
             <a href="${reportUrl}">Reportar o solicitar el retiro de esta vacante</a>
           </section>
         </aside>
+        <section class="jobs-detail-description">
+          <h2>Descripción de la vacante</h2>
+          <p class="jobs-detail-copy">${escapeHtml(description)}</p>
+          <h2>Requisitos</h2>
+          <p class="jobs-detail-copy">${escapeHtml(requirements)}</p>
+        </section>
       </div>
     </div>
-  </main>`;
+  </main>
+  <div class="modal fade jobs-apply-modal" id="vacancyApplyModal" tabindex="-1" aria-labelledby="vacancyApplyModalTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable jobs-apply-modal-dialog">
+      <div class="modal-content jobs-apply-modal-content">
+        <div class="modal-header jobs-apply-modal-header">
+          <div class="jobs-apply-modal-heading">
+            <span class="jobs-apply-modal-kicker"><i class="bi bi-send-check" aria-hidden="true"></i> Postulación a esta vacante</span>
+            <h2 class="modal-title" id="vacancyApplyModalTitle">Revisa cómo aplicar</h2>
+            <p class="jobs-apply-modal-subtitle">${escapeHtml(vacancy.title)}</p>
+          </div>
+          <button type="button" class="btn-close jobs-apply-modal-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
+        <div class="modal-body jobs-apply-modal-body">
+          <figure class="jobs-apply-modal-figure">
+            <figcaption class="jobs-apply-modal-caption">
+              <span><i class="bi bi-image" aria-hidden="true"></i> Publicación original</span>
+              <span class="jobs-apply-modal-hint">Revisa el anuncio completo</span>
+            </figcaption>
+            <div class="jobs-apply-modal-visual">
+              <img class="jobs-apply-modal-image" src="${escapeHtml(vacancy.imageUrl)}" alt="Imagen original de la vacante: ${escapeHtml(vacancy.title)}" decoding="async">
+            </div>
+          </figure>
+          <aside class="jobs-apply-modal-help" aria-label="Instrucciones para postularte">
+            <span class="jobs-apply-modal-help-icon"><i class="bi bi-info-circle-fill" aria-hidden="true"></i></span>
+            <span class="jobs-apply-modal-eyebrow">Antes de aplicar</span>
+            <h3>Tu postulación está en la imagen</h3>
+            <p>El contacto y las instrucciones para enviar tu hoja de vida aparecen en la publicación original.</p>
+            <ol class="jobs-apply-modal-steps">
+              <li><span>1</span><div><strong>Revisa los detalles</strong><p>Lee los requisitos y la información del cargo.</p></div></li>
+              <li><span>2</span><div><strong>Contacta al anunciante</strong><p>Sigue el proceso indicado en la imagen.</p></div></li>
+            </ol>
+            <div class="jobs-apply-modal-resume">
+              <p>¿Quieres que te ayudemos a crear tu hoja de vida para esta vacante?</p>
+              <span>Conoce el servicio y solicítalo desde nuestra página web.</span>
+            </div>
+            <p class="jobs-apply-modal-note"><i class="bi bi-shield-check" aria-hidden="true"></i> Grupo Avitar no recibe postulaciones. Contacta directamente al anunciante.</p>
+          </aside>
+        </div>
+        <div class="modal-footer jobs-apply-modal-footer">
+          <a id="vacancy-resume-modal-cta" class="btn jobs-apply-modal-resume-cta" href="/servicio-hdv" aria-label="${escapeHtml(`Crear hoja de vida para ${vacancy.title}`)}"><i class="bi bi-file-earmark-person" aria-hidden="true"></i> Crear hoja de vida</a>
+          <span><i class="bi bi-check-circle" aria-hidden="true"></i> ¡Éxitos en tu postulación!</span>
+          <button type="button" class="btn jobs-apply-modal-done" data-bs-dismiss="modal">Entendido</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
   return htmlResponse(
     request,
     layout({
@@ -1680,11 +1549,6 @@ function hasPrivilegedKey(env) {
   return Boolean(text(env.SUPABASE_SERVICE_ROLE_KEY) || text(env.SUPABASE_SECRET_KEY));
 }
 
-function supabaseCleanupKey(env) {
-  const key = text(env.SUPABASE_SERVICE_ROLE_KEY) || text(env.SUPABASE_SECRET_KEY);
-  return isServiceRoleKey(key) ? key : "";
-}
-
 function supabaseJwtRole(key) {
   if (typeof key !== "string") return "";
   const payload = key.split(".")[1];
@@ -1716,16 +1580,14 @@ function validEnvironment(env) {
   }
 }
 
-function validCleanupEnvironment(env) {
-  if (!env.SUPABASE_URL || !supabaseCleanupKey(env)) return false;
-  try {
-    return new URL(env.SUPABASE_URL).protocol === "https:";
-  } catch {
-    return false;
-  }
-}
+const CACHEABLE_PATH = /^\/(empleos(\/.*)?|sitemap\.xml)$/;
+const PUBLIC_RESPONSE_CACHE_VERSION = "v4";
 
-const CACHEABLE_PATH = /^\/(index\.html|empleos(\/.*)?|sitemap\.xml)?$/;
+function publicResponseCacheKey(request) {
+  const url = new URL(request.url);
+  url.pathname = `/__cache/public-${PUBLIC_RESPONSE_CACHE_VERSION}${url.pathname}`;
+  return new Request(url, request);
+}
 
 async function handleRequest(request, env, ctx) {
     if (hasPrivilegedKey(env)) {
@@ -1797,13 +1659,11 @@ async function handleRequest(request, env, ctx) {
         }
       }
 
-      const vacancies = await getVacancies(env, ctx, now);
+      const isInitialLoad = isHomeRoute || Boolean(filters && !filters.filtersApplied);
+      const vacancies = await getVacancies(env, ctx, now, isInitialLoad);
 
       if (cityRouteSlug) {
-        const page = parsePageNumber(url);
-        const city = page
-          ? cityGroups(vacancies).find((item) => item.slug === cityRouteSlug && item.count >= 3)
-          : null;
+        const city = cityGroups(vacancies).find((item) => item.slug === cityRouteSlug && item.count >= 3);
         if (!city) {
           return unavailableDetailPage(request, env, {
             status: 404,
@@ -1813,7 +1673,7 @@ async function handleRequest(request, env, ctx) {
             cacheControl: "no-store",
           });
         }
-        return renderCityPage(request, env, vacancies, city, page);
+        return renderCityPage(request, env, vacancies, city);
       }
 
       if (isHomeRoute) {
@@ -1831,7 +1691,7 @@ async function handleRequest(request, env, ctx) {
         headers.delete("Content-Encoding");
         headers.delete("ETag");
         headers.set("Content-Type", "text/html; charset=utf-8");
-        headers.set("Cache-Control", "public, max-age=60, s-maxage=300");
+        headers.set("Cache-Control", "no-store");
         applySecurityHeaders(headers, env);
         const siteUrl = env.SITE_URL.replace(/\/+$/, "");
         return new Response(
@@ -1859,16 +1719,18 @@ async function handleRequest(request, env, ctx) {
 
 export default {
   async fetch(request, env, ctx) {
+    if (hasPrivilegedKey(env)) return handleRequest(request, env, ctx);
     const url = new URL(request.url);
     if (request.method !== "GET" || !CACHEABLE_PATH.test(url.pathname)) {
       return handleRequest(request, env, ctx);
     }
-    const cache = caches.default;
-    const hit = await cache.match(request);
+    const cache = globalThis.caches?.default;
+    const cacheKey = publicResponseCacheKey(request);
+    const hit = cache ? await cache.match(cacheKey) : undefined;
     if (hit) return hit;
     const response = await handleRequest(request, env, ctx);
-    if (response.status === 200 && /s-maxage/.test(response.headers.get("Cache-Control") || "")) {
-      ctx.waitUntil(cache.put(request, response.clone()));
+    if (cache && response.status === 200 && /s-maxage/.test(response.headers.get("Cache-Control") || "")) {
+      ctx?.waitUntil?.(cache.put(cacheKey, response.clone()));
     }
     return response;
   },
@@ -1883,7 +1745,6 @@ export {
   isVacancy,
   parseJsonObject,
   resolveImageUrl,
-  runCleanup,
   slugify,
   vacancyJsonFromSources,
 };

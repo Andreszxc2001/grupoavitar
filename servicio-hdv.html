@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Hojas de Vida Profesionales | Grupo Avitar</title>
-  <meta name="description" content="Elaboramos hojas de vida profesionales con estructura clara y presentación organizada de tu experiencia laboral y formación académica.">
+  <meta name="description" content="Hoja de vida profesional en formato ATS, documentos de soporte organizados y apoyo con antecedentes. Paquete completo por $15.000 COP, pagas al finalizar.">
   <link rel="canonical" href="https://grupoavitar.com/servicio-hdv">
   <meta property="og:title" content="Hojas de Vida Profesionales | Grupo Avitar">
-  <meta property="og:description" content="Tu experiencia y formación organizadas en una hoja de vida clara.">
+  <meta property="og:description" content="Hoja de vida profesional en formato ATS, soportes organizados y 30 días de respaldo. Paquete por $15.000 COP; pagas al finalizar.">
   <meta property="og:type" content="website">
   <link rel="apple-touch-icon" sizes="57x57" href="assets/favicon/apple-icon-57x57.png">
   <link rel="apple-touch-icon" sizes="60x60" href="assets/favicon/apple-icon-60x60.png">
@@ -53,7 +53,7 @@
   <!-- Bootstrap Icons -->
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet" integrity="sha384-XGjxtQfXaH2tnPFa9x+ruJTuLE3Aa6LhHSWRr1XeTyhezb4abCG4ccI5AkVDxqC+" crossorigin="anonymous">
   <!-- Custom CSS -->
-  <link href="/assets/css/custom.css?v=20261121" rel="stylesheet">
+  <link href="/assets/css/custom.css?v=20261208.5" rel="stylesheet">
 </head>
 <body>
   <!-- Google Tag Manager (noscript) -->
@@ -85,12 +85,32 @@
   </nav>
 
   <!-- PAGE HEADER -->
-  <header class="page-header">
+  <header class="page-header hdv-page-header">
     <div class="container">
       <div class="breadcrumb-custom"><a href="/">Inicio</a> <span>/</span> <a href="services">Servicios</a> <span>/</span> <span class="active">Hojas de Vida Profesionales</span></div>
-      <span class="eyebrow" >Código: HDV</span>
-      <h1>Hojas de Vida Profesionales</h1>
-      <p class="fs-5 mx-auto" style="max-width: 640px;">Elaboramos hojas de vida profesionales con estructura clara y presentación organizada de tu experiencia laboral y formación académica.</p>
+      <div class="hdv-hero-grid">
+        <div class="hdv-hero-copy">
+          <span class="hdv-hero-kicker"><i class="bi bi-stars" aria-hidden="true"></i> Paquete profesional completo</span>
+          <h1>Una hoja de vida lista para abrirte oportunidades</h1>
+          <p>Diseño profesional en formato ATS, documentos de soporte organizados y apoyo para descargar tus antecedentes. Todo en un solo servicio.</p>
+          <div class="hdv-hero-benefits" aria-label="Incluye">
+            <span><i class="bi bi-check-circle-fill" aria-hidden="true"></i> Formato ATS</span>
+            <span><i class="bi bi-check-circle-fill" aria-hidden="true"></i> Soportes organizados</span>
+            <span><i class="bi bi-check-circle-fill" aria-hidden="true"></i> 30 días de respaldo</span>
+          </div>
+          <button type="button" class="btn btn-whatsapp-lg btn-lg-custom hdv-hero-cta" data-bs-toggle="modal" data-bs-target="#hdvModelSelectModal" aria-haspopup="dialog">
+            <i class="bi bi-whatsapp" aria-hidden="true"></i> Elegir modelo y solicitar por WhatsApp
+          </button>
+          <p class="hdv-hero-payment-note"><i class="bi bi-shield-check" aria-hidden="true"></i> Sin anticipos: pagas cuando te mostremos el trabajo terminado.</p>
+        </div>
+        <aside class="hdv-hero-offer" aria-label="Precio y condiciones del servicio">
+          <span class="hdv-hero-offer-label">Paquete completo</span>
+          <div class="hdv-hero-price"><strong>$15.000</strong><span>COP · pago único</span></div>
+          <p>Cancelas al final, después de ver tu hoja de vida lista.</p>
+          <div class="hdv-hero-offer-divider"></div>
+          <span class="hdv-hero-guarantee"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> 30 días para solicitar un ajuste o recuperar tu archivo.</span>
+        </aside>
+      </div>
     </div>
   </header>
 
@@ -98,81 +118,154 @@
   <section class="section">
     <div class="container">
       <div class="row g-5">
-        <div class="col-lg-8">
-          <div class="rounded-3 p-4 p-md-5 mb-4" style="background:var(--n-gradient-soft);">
-            <div class="icon-box icon-box-lg icon-box-primary"><i class="bi bi-person-lines-fill"></i></div>
+        <div class="col-lg-8 order-2 order-lg-1">
+          <section class="hdv-models-panel mb-5" aria-labelledby="hdvModelsTitle">
+            <div class="hdv-models-heading">
+              <div>
+                <span class="eyebrow">Diseños disponibles</span>
+                <h2 class="section-title mb-2" id="hdvModelsTitle">Explora nuestros modelos</h2>
+                <p class="mb-0">Desliza para ver los diseños y elige el que mejor represente tu perfil.</p>
+              </div>
+              <span class="hdv-models-count"><i class="bi bi-files" aria-hidden="true"></i> 7 modelos</span>
+            </div>
+            <div id="hdvModelsCarousel" class="carousel slide hdv-model-carousel" data-bs-interval="false" data-bs-touch="true" role="region" aria-label="Modelos de hojas de vida">
+              <div class="carousel-inner">
+                <div class="carousel-item active" data-hdv-model="Modelo_1">
+                  <figure class="hdv-model-slide">
+                    <div class="hdv-model-image-wrap"><img src="/assets/img/hdv/Modelo_1.png" class="hdv-model-image" alt="Vista previa del Modelo 1 de hoja de vida" fetchpriority="high"></div>
+                    <figcaption class="hdv-model-caption"><strong>Modelo 1</strong><span>Diseño profesional</span></figcaption>
+                  </figure>
+                </div>
+                <div class="carousel-item" data-hdv-model="Modelo_2">
+                  <figure class="hdv-model-slide">
+                    <div class="hdv-model-image-wrap"><img src="/assets/img/hdv/Modelo_2.png" class="hdv-model-image" alt="Vista previa del Modelo 2 de hoja de vida" loading="lazy"></div>
+                    <figcaption class="hdv-model-caption"><strong>Modelo 2</strong><span>Diseño profesional</span></figcaption>
+                  </figure>
+                </div>
+                <div class="carousel-item" data-hdv-model="Modelo_3">
+                  <figure class="hdv-model-slide">
+                    <div class="hdv-model-image-wrap"><img src="/assets/img/hdv/Modelo_3.png" class="hdv-model-image" alt="Vista previa del Modelo 3 de hoja de vida" loading="lazy"></div>
+                    <figcaption class="hdv-model-caption"><strong>Modelo 3</strong><span>Diseño profesional</span></figcaption>
+                  </figure>
+                </div>
+                <div class="carousel-item" data-hdv-model="Modelo_4">
+                  <figure class="hdv-model-slide">
+                    <div class="hdv-model-image-wrap"><img src="/assets/img/hdv/Modelo_4.png" class="hdv-model-image" alt="Vista previa del Modelo 4 de hoja de vida" loading="lazy"></div>
+                    <figcaption class="hdv-model-caption"><strong>Modelo 4</strong><span>Diseño profesional</span></figcaption>
+                  </figure>
+                </div>
+                <div class="carousel-item" data-hdv-model="Modelo_5">
+                  <figure class="hdv-model-slide">
+                    <div class="hdv-model-image-wrap"><img src="/assets/img/hdv/Modelo_5.png" class="hdv-model-image" alt="Vista previa del Modelo 5 de hoja de vida" loading="lazy"></div>
+                    <figcaption class="hdv-model-caption"><strong>Modelo 5</strong><span>Diseño profesional</span></figcaption>
+                  </figure>
+                </div>
+                <div class="carousel-item" data-hdv-model="Modelo_6">
+                  <figure class="hdv-model-slide">
+                    <div class="hdv-model-image-wrap"><img src="/assets/img/hdv/Modelo_6.png" class="hdv-model-image" alt="Vista previa del Modelo 6 de hoja de vida" loading="lazy"></div>
+                    <figcaption class="hdv-model-caption"><strong>Modelo 6</strong><span>Diseño profesional</span></figcaption>
+                  </figure>
+                </div>
+                <div class="carousel-item" data-hdv-model="Modelo_7">
+                  <figure class="hdv-model-slide">
+                    <div class="hdv-model-image-wrap"><img src="/assets/img/hdv/Modelo_7.png" class="hdv-model-image" alt="Vista previa del Modelo 7 de hoja de vida" loading="lazy"></div>
+                    <figcaption class="hdv-model-caption"><strong>Modelo 7</strong><span>Diseño profesional</span></figcaption>
+                  </figure>
+                </div>
+              </div>
+              <button class="carousel-control-prev hdv-model-control" type="button" data-bs-target="#hdvModelsCarousel" data-bs-slide="prev" aria-label="Ver modelo anterior">
+                <span class="carousel-control-prev-icon" aria-hidden="true"></span>
+              </button>
+              <button class="carousel-control-next hdv-model-control" type="button" data-bs-target="#hdvModelsCarousel" data-bs-slide="next" aria-label="Ver modelo siguiente">
+                <span class="carousel-control-next-icon" aria-hidden="true"></span>
+              </button>
+              <div class="hdv-model-carousel-footer">
+                <span id="hdvActiveModelLabel" aria-live="polite">Modelo 1 de 7</span>
+                <div class="hdv-model-indicators" role="group" aria-label="Seleccionar modelo">
+                  <button type="button" class="active" data-bs-target="#hdvModelsCarousel" data-bs-slide-to="0" aria-label="Ir al modelo 1" aria-current="true"></button>
+                  <button type="button" data-bs-target="#hdvModelsCarousel" data-bs-slide-to="1" aria-label="Ir al modelo 2"></button>
+                  <button type="button" data-bs-target="#hdvModelsCarousel" data-bs-slide-to="2" aria-label="Ir al modelo 3"></button>
+                  <button type="button" data-bs-target="#hdvModelsCarousel" data-bs-slide-to="3" aria-label="Ir al modelo 4"></button>
+                  <button type="button" data-bs-target="#hdvModelsCarousel" data-bs-slide-to="4" aria-label="Ir al modelo 5"></button>
+                  <button type="button" data-bs-target="#hdvModelsCarousel" data-bs-slide-to="5" aria-label="Ir al modelo 6"></button>
+                  <button type="button" data-bs-target="#hdvModelsCarousel" data-bs-slide-to="6" aria-label="Ir al modelo 7"></button>
+                </div>
+              </div>
+            </section>
+          <div class="hdv-mobile-actions d-flex d-lg-none flex-column gap-2 mb-4">
+            <button type="button" class="btn btn-whatsapp-lg btn-lg-custom w-100" data-bs-toggle="modal" data-bs-target="#hdvModelSelectModal" aria-haspopup="dialog"><i class="bi bi-whatsapp me-1"></i> Elegir modelo y solicitar</button>
+            <a href="services" class="btn btn-light-custom btn-lg-custom w-100">Ver todos los servicios</a>
           </div>
           <span class="eyebrow">El servicio</span>
           <h2 class="section-title">¿En qué consiste?</h2>
-          <p class="fs-5">Elaboramos hojas de vida profesionales con una estructura clara y una presentación organizada de tu información laboral y académica.</p>
-          <div class="p-4 rounded-3 mb-4" style="background:var(--n-bg-alt); border-left:4px solid var(--n-primary);"><i class="bi bi-lightbulb text-primary-custom me-1"></i> <strong class="text-navy">Ideal para quienes necesitan una hoja de vida completa y lista para presentar.</strong></div>
+          <p class="fs-5">Preparamos y revisamos tu hoja de vida para que presentes tu experiencia con claridad. El paquete también incluye formato ATS, organización de soportes y apoyo para descargar antecedentes.</p>
+          <div class="hdv-payment-callout mb-4"><i class="bi bi-shield-lock" aria-hidden="true"></i><div><strong>Primero ves el resultado; después pagas.</strong><span>No solicitamos anticipos. Te mostramos el trabajo terminado antes de que canceles.</span></div></div>
           <div class="row g-3 mt-2">
             <div class="col-md-6">
               <div class="feature-grid-item">
                 <div class="icon-box icon-box-primary" style="width:44px;height:44px;font-size:1.1rem;"><i class="bi bi-check-lg"></i></div>
-                <div><strong class="text-navy">Elaboración y revisión</strong><br><span style="font-size:0.9rem;">Tu documento se prepara y revisa antes de entregarse.</span></div>
+                <div><strong class="text-navy">Hoja de vida en formato ATS</strong><br><span style="font-size:0.9rem;">Presentación profesional, clara y compatible con sistemas de selección.</span></div>
               </div>
             </div>
             <div class="col-md-6">
               <div class="feature-grid-item">
                 <div class="icon-box icon-box-primary" style="width:44px;height:44px;font-size:1.1rem;"><i class="bi bi-check-lg"></i></div>
-                <div><strong class="text-navy">Entrega digital</strong><br><span style="font-size:0.9rem;">Recibes tu documento terminado en formato digital.</span></div>
+                <div><strong class="text-navy">Documentos de soporte</strong><br><span style="font-size:0.9rem;">Organizamos los documentos que acompañan tu perfil.</span></div>
               </div>
             </div>
             <div class="col-md-6">
               <div class="feature-grid-item">
                 <div class="icon-box icon-box-primary" style="width:44px;height:44px;font-size:1.1rem;"><i class="bi bi-check-lg"></i></div>
-                <div><strong class="text-navy">Atención personalizada</strong><br><span style="font-size:0.9rem;">Cada documento se adapta a tu objetivo y situación.</span></div>
+                <div><strong class="text-navy">Apoyo con antecedentes</strong><br><span style="font-size:0.9rem;">Te apoyamos con la descarga de tus antecedentes.</span></div>
               </div>
             </div>
             <div class="col-md-6">
               <div class="feature-grid-item">
                 <div class="icon-box icon-box-primary" style="width:44px;height:44px;font-size:1.1rem;"><i class="bi bi-check-lg"></i></div>
-                <div><strong class="text-navy">Servicio por WhatsApp</strong><br><span style="font-size:0.9rem;">Todo el proceso se coordina de forma rápida y sencilla.</span></div>
+                <div><strong class="text-navy">30 días de respaldo</strong><br><span style="font-size:0.9rem;">Solicita un ajuste o recupera tu archivo dentro de ese periodo.</span></div>
               </div>
             </div>
           </div>
-          <h2 class="section-title mt-5">Qué incluye</h2>
+          <h2 class="section-title mt-5">Tu paquete incluye</h2>
           <ul class="list-check mb-4">
-            <li><i class="bi bi-check"></i><div><strong class="text-navy">Estructura clara y profesional</strong></div></li>
-            <li><i class="bi bi-check"></i><div><strong class="text-navy">Organización de tu información laboral y académica</strong></div></li>
-            <li><i class="bi bi-check"></i><div><strong class="text-navy">Diseño limpio y atractivo</strong></div></li>
-            <li><i class="bi bi-check"></i><div><strong class="text-navy">Revisión de redacción y presentación</strong></div></li>
-            <li><i class="bi bi-check"></i><div><strong class="text-navy">Entrega digital en PDF</strong></div></li>
+            <li><i class="bi bi-check"></i><div><strong class="text-navy">Elaboración y revisión de una hoja de vida profesional e impecable</strong></div></li>
+            <li><i class="bi bi-check"></i><div><strong class="text-navy">Formato ATS para facilitar la lectura en sistemas de selección</strong></div></li>
+            <li><i class="bi bi-check"></i><div><strong class="text-navy">Organización de tu información y documentos de soporte</strong></div></li>
+            <li><i class="bi bi-check"></i><div><strong class="text-navy">Apoyo con la descarga de antecedentes</strong></div></li>
+            <li><i class="bi bi-check"></i><div><strong class="text-navy">Entrega digital y 30 días de respaldo para ajustes o recuperación del archivo</strong></div></li>
           </ul>
-          <h2 class="section-title">Cómo solicitarlo</h2>
-          <p class="mb-4">Solicita tu documento por WhatsApp y dinos qué necesitas. Coordinamos la información y te entregamos el resultado en formato digital.</p>
-          <div class="d-flex flex-wrap gap-3">
-            <a href="https://wa.me/573019441676" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp-lg btn-lg-custom"><i class="bi bi-whatsapp me-1"></i> Solicitar por WhatsApp</a>
+          <h2 class="section-title d-none d-lg-block">Elige tu modelo y solicita por WhatsApp</h2>
+          <p class="mb-4 d-none d-lg-block">Selecciona el diseño que prefieras. Te atenderemos por WhatsApp y podrás pagar cuando te mostremos el trabajo terminado.</p>
+          <div class="d-none d-lg-flex flex-wrap gap-3">
+            <button type="button" class="btn btn-whatsapp-lg btn-lg-custom" data-bs-toggle="modal" data-bs-target="#hdvModelSelectModal" aria-haspopup="dialog"><i class="bi bi-whatsapp me-1"></i> Elegir modelo y solicitar</button>
             <a href="services" class="btn btn-light-custom btn-lg-custom">Ver todos los servicios</a>
           </div>
         </div>
 
-        <div class="col-lg-4">
-          <div class="card-premium sticky-top" style="top: 6rem;">
+        <div class="col-lg-4 order-1 order-lg-2 hdv-detail-sidebar">
+          <div class="card-premium sticky-top hdv-sidebar-card" style="top: 6rem;">
             <span class="badge-soft mb-2 d-inline-block">Código: HDV</span>
-            <h3 style="font-size:2rem;" class="mb-0">$10.000 <small class="text-slate" style="font-size:0.95rem; font-weight:500;">COP</small></h3>
-            <p class="text-slate small mb-3">Pago único. Entrega digital.</p>
+            <h3 style="font-size:2rem;" class="mb-0">$15.000 <small class="text-slate" style="font-size:0.95rem; font-weight:500;">COP</small></h3>
+            <p class="text-slate small mb-3">Paquete completo. Pagas al final, sin anticipos.</p>
             <div class="divider-line mb-4"></div>
-            <a href="https://wa.me/573019441676" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp-lg w-100 mb-3"><i class="bi bi-whatsapp me-1"></i> Solicitar por WhatsApp</a>
+            <button type="button" class="btn btn-whatsapp-lg w-100 mb-3" data-bs-toggle="modal" data-bs-target="#hdvModelSelectModal" aria-haspopup="dialog"><i class="bi bi-whatsapp me-1"></i> Elegir modelo y solicitar</button>
             <a href="contact" class="btn btn-outline-primary w-100">Otro medio de contacto</a>
-            <div class="divider-line my-4"></div>
-            <div class="widget">
-              <h5>Otros servicios</h5>
-              <ul class="widget-link-list">
-                <li><a href="servicio-ats" class="text-decoration-none text-navy">Hojas de Vida ATS</a></li>
-                <li><a href="servicio-hdv" class="text-decoration-none text-navy">Hojas de Vida Profesionales</a></li>
-                <li><a href="servicio-hvm" class="text-decoration-none text-navy">Hoja de Vida Minerva</a></li>
-                <li><a href="servicio-hfp" class="text-decoration-none text-navy">Hoja de Vida Función Pública</a></li>
-                <li><a href="servicio-ctr" class="text-decoration-none text-navy">Cartas de Renuncia</a></li>
-                <li><a href="servicio-cdr" class="text-decoration-none text-navy">Cartas de Recomendación</a></li>
-                <li><a href="servicio-drp" class="text-decoration-none text-navy">Derechos de Petición</a></li>
-                <li><a href="servicio-ajt" class="text-decoration-none text-navy">Ajustes de Documentos</a></li>
-                <li><a href="servicio-ctp" class="text-decoration-none text-navy">Catálogos de Productos</a></li>
-                <li><a href="servicio-ebk" class="text-decoration-none text-navy">Infoproductos</a></li>
-                <li><a href="services#optimizacion" class="text-decoration-none text-navy">Optimización de Perfiles</a></li>
-              </ul>
-            </div>
+          </div>
+          <div class="widget hdv-sidebar-links">
+            <h5>Otros servicios</h5>
+            <ul class="widget-link-list">
+              <li><a href="servicio-ats" class="text-decoration-none text-navy">Hojas de Vida ATS</a></li>
+              <li><a href="servicio-hdv" class="text-decoration-none text-navy">Hojas de Vida Profesionales</a></li>
+              <li><a href="servicio-hvm" class="text-decoration-none text-navy">Hoja de Vida Minerva</a></li>
+              <li><a href="servicio-hfp" class="text-decoration-none text-navy">Hoja de Vida Función Pública</a></li>
+              <li><a href="servicio-ctr" class="text-decoration-none text-navy">Cartas de Renuncia</a></li>
+              <li><a href="servicio-cdr" class="text-decoration-none text-navy">Cartas de Recomendación</a></li>
+              <li><a href="servicio-drp" class="text-decoration-none text-navy">Derechos de Petición</a></li>
+              <li><a href="servicio-ajt" class="text-decoration-none text-navy">Ajustes de Documentos</a></li>
+              <li><a href="servicio-ctp" class="text-decoration-none text-navy">Catálogos de Productos</a></li>
+              <li><a href="servicio-ebk" class="text-decoration-none text-navy">Infoproductos</a></li>
+              <li><a href="services#optimizacion" class="text-decoration-none text-navy">Optimización de Perfiles</a></li>
+            </ul>
           </div>
         </div>
       </div>
@@ -189,12 +282,53 @@
             <p class="mb-0 fs-5">Solicita el servicio que necesitas y recibe atención personalizada. También puedes consultar las vacantes vigentes en el <a href="/empleos" class="text-white text-decoration-underline">portal de empleos</a>.</p>
           </div>
           <div class="col-lg-4 text-lg-end mt-4 mt-lg-0">
-            <a href="contact" class="btn btn-primary btn-lg-custom">Contactar ahora <i class="bi bi-arrow-right ms-1"></i></a>
+            <button type="button" class="btn btn-whatsapp-lg btn-lg-custom" data-bs-toggle="modal" data-bs-target="#hdvModelSelectModal" aria-haspopup="dialog"><i class="bi bi-whatsapp me-1"></i> Elegir modelo y solicitar</button>
           </div>
         </div>
       </div>
     </div>
   </section>
+
+  <div class="modal fade hdv-model-modal" id="hdvModelSelectModal" tabindex="-1" aria-labelledby="hdvModelSelectTitle" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+      <div class="modal-content hdv-model-modal-content">
+        <div class="modal-header hdv-model-modal-header">
+          <div>
+            <span class="hdv-model-modal-kicker"><i class="bi bi-file-earmark-person" aria-hidden="true"></i> Hojas de vida profesionales</span>
+            <h2 class="modal-title" id="hdvModelSelectTitle">¿Qué modelo te interesa?</h2>
+            <p class="mb-0">Selecciona un diseño y continúa la solicitud por WhatsApp.</p>
+          </div>
+          <button type="button" class="btn-close hdv-model-modal-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
+        <div class="modal-body hdv-model-modal-body">
+          <figure class="hdv-model-modal-preview">
+            <img id="hdvSelectedModelPreview" src="/assets/img/hdv/Modelo_1.png" alt="Vista previa del Modelo 1 de hoja de vida">
+            <figcaption id="hdvSelectedModelCaption">Modelo 1</figcaption>
+          </figure>
+          <div class="hdv-model-modal-selection">
+            <label for="hdvModelSelect" class="form-label">Elige el modelo</label>
+            <select id="hdvModelSelect" class="form-select" aria-describedby="hdvModelSelectHelp">
+              <option value="Modelo_1">Modelo 1</option>
+              <option value="Modelo_2">Modelo 2</option>
+              <option value="Modelo_3">Modelo 3</option>
+              <option value="Modelo_4">Modelo 4</option>
+              <option value="Modelo_5">Modelo 5</option>
+              <option value="Modelo_6">Modelo 6</option>
+              <option value="Modelo_7">Modelo 7</option>
+            </select>
+            <div class="hdv-model-modal-offer">
+              <strong>$15.000 COP</strong>
+              <span>Paquete completo · pagas al final, sin anticipos.</span>
+            </div>
+            <p id="hdvModelSelectHelp">Al continuar, WhatsApp se abrirá con el modelo que elegiste y podrás coordinar los detalles.</p>
+            <a id="hdvWhatsappRequest" class="btn btn-whatsapp-lg hdv-model-whatsapp" href="https://wa.me/573019441676?text=Hola%2C%20quiero%20solicitar%20el%20paquete%20completo%20de%20hoja%20de%20vida%20por%20%2415.000%20COP.%20Me%20interesa%20el%20Modelo%201." target="_blank" rel="noopener noreferrer">
+              <i class="bi bi-whatsapp" aria-hidden="true"></i> Continuar por WhatsApp
+            </a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- FOOTER -->
   <footer class="footer-nexora">
@@ -222,7 +356,7 @@
         <div class="col-lg-4 col-md-6">
           <h6>Contáctanos</h6>
           <p class="text-white-50 mb-3">Escríbenos y cuéntanos qué necesitas. Nuestro equipo te orientará sobre el servicio que puede ayudarte.</p>
-          <a href="https://wa.me/573019441676" target="_blank" rel="noopener noreferrer" class="btn btn-primary"><i class="bi bi-whatsapp me-1"></i> Escribir por WhatsApp</a>
+          <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#hdvModelSelectModal" aria-haspopup="dialog"><i class="bi bi-whatsapp me-1"></i> Escribir por WhatsApp</button>
         </div>
       </div>
       <div class="footer-bottom d-flex flex-column flex-md-row justify-content-between align-items-center gap-2 text-center text-md-start">
@@ -241,5 +375,42 @@
   <!-- Bootstrap Bundle JS -->
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
   <script src="/assets/js/main.js?v=20261121"></script>
+  <script>
+    (function () {
+      var carousel = document.getElementById("hdvModelsCarousel");
+      var modelSelect = document.getElementById("hdvModelSelect");
+      var modelPreview = document.getElementById("hdvSelectedModelPreview");
+      var modelCaption = document.getElementById("hdvSelectedModelCaption");
+      var whatsappRequest = document.getElementById("hdvWhatsappRequest");
+      var activeModelLabel = document.getElementById("hdvActiveModelLabel");
+      var modal = document.getElementById("hdvModelSelectModal");
+
+      function updateSelectedModel() {
+        var model = modelSelect.value;
+        var label = modelSelect.options[modelSelect.selectedIndex].textContent;
+        modelPreview.src = "/assets/img/hdv/" + model + ".png";
+        modelPreview.alt = "Vista previa del " + label + " de hoja de vida";
+        modelCaption.textContent = label;
+        var message = "Hola, quiero solicitar el paquete completo de hoja de vida por $15.000 COP. Me interesa el " + label +
+          " que vi en " + window.location.origin + "/servicio-hdv.";
+        whatsappRequest.href = "https://wa.me/573019441676?text=" + encodeURIComponent(message);
+      }
+
+      modelSelect.addEventListener("change", updateSelectedModel);
+      carousel.addEventListener("slid.bs.carousel", function (event) {
+        var model = event.relatedTarget.getAttribute("data-hdv-model");
+        var index = Array.prototype.indexOf.call(carousel.querySelectorAll(".carousel-item"), event.relatedTarget);
+        modelSelect.value = model;
+        activeModelLabel.textContent = "Modelo " + (index + 1) + " de 7";
+        updateSelectedModel();
+      });
+      modal.addEventListener("show.bs.modal", function () {
+        var activeModel = carousel.querySelector(".carousel-item.active");
+        modelSelect.value = activeModel.getAttribute("data-hdv-model");
+        updateSelectedModel();
+      });
+      updateSelectedModel();
+    })();
+  </script>
 </body>
 </html>
